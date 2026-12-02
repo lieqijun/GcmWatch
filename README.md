@@ -25,6 +25,11 @@ database.noteAppMessage(msg.category, DataMessageStanza.ADAPTER.encodedSize(msg)
 - 不启动微信，微信可以一直冻着
 - 拿不到消息内容（`app_data` 是密文），只能提示「有新消息」
 
+## v1.9 变化
+
+只有一处交互：电池优化按钮从「通过后置灰」改成「通过后整行消失」，和「申请通知权限」一致。
+其余同 v1.8。
+
 ## v1.8 变化（正式签名 + 性能清理）
 
 功能不变，把每 8 秒一次的 root 开销压下去。
