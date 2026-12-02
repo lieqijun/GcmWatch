@@ -107,8 +107,8 @@
             android:id="@+id/cbFgNotify"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:checked="true"
-            android:text="显示后台监听通知（建议保持开启）\n关掉后通知栏干净，但服务会被系统在约 1 分钟内停掉，消息提醒要等 15 分钟兜底"
+            android:checked="false"
+            android:text="显示后台监听通知（默认关闭）\n关闭时通知栏干净；开启后服务获得前台优先级，更不容易被系统停掉"
             android:textSize="14sp" />
 
         <TextView

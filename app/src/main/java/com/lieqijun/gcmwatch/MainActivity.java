@@ -127,8 +127,8 @@ public class MainActivity extends Activity {
         cbBoot.setOnCheckedChangeListener((b, checked) ->
                 sp.edit().putBoolean("boot_start", checked).apply());
 
-        // 常驻通知开关：关掉会丢前台身份，服务约 1 分钟后被系统停掉（界面里已写明）
-        cbFgNotify.setChecked(sp.getBoolean("fg_notify", true));
+        // 常驻通知开关：默认关闭，通知栏干净
+        cbFgNotify.setChecked(sp.getBoolean("fg_notify", false));
         cbFgNotify.setOnCheckedChangeListener((b, checked) -> {
             sp.edit().putBoolean("fg_notify", checked).apply();
             if (WatchService.wantWatch(sp)) {

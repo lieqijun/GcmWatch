@@ -26,10 +26,10 @@ import java.util.concurrent.TimeUnit;
 /**
  * 轮询 microG 的 gcmstatus 库，计数变大就弹「新消息」通知。
  *
- * 必须以前台服务运行：实测去掉前台身份后，App 退到后台约 1 分钟服务就会被系统停掉
- * （AOSP 的后台服务限制，LineageOS 一样遵守），15 分钟的 JobScheduler 兜底在 Doze 下
- * 可能拖到几十分钟，对「微信消息提醒」来说等于失效。
- * 常驻通知已压到 IMPORTANCE_MIN：不响、不亮、不角标，只在通知栏占一行。
+ * 服务始终以前台服务方式启动（startForegroundService），但常驻通知默认关闭：
+ * 进前台后立刻 stopForeground 把通知收掉，服务继续跑，通知栏保持干净。
+ * 代价是失去前台优先级，靠 START_STICKY + WatchJob 每 15 分钟兜底续命。
+ * 想要更稳就把「显示后台监听通知」打开，服务获得前台优先级。
  *
  * 「用户想不想监听」记在 want 上，「服务此刻在不在跑」记在 running 上，两者不能混：
  * 服务被停掉时 running 变 false，拿它当兜底判据会导致永远不再拉起。
@@ -105,9 +105,9 @@ public class WatchService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        // 用户关掉了「显示后台监听通知」：先按系统要求进前台（否则 startForegroundService
+        // 常驻通知默认关闭：先按系统要求进前台（否则 startForegroundService
         // 会在 5 秒后抛异常），再立刻退出前台身份、把通知收掉。服务照常跑，
-        // 代价是失去前台优先级 —— 实测这样会被系统在 1 分钟后停掉，靠兜底续命。
+        // 代价是失去前台优先级，靠 START_STICKY + WatchJob 兜底续命。
         if (!fgNotify()) {
             stopForeground(STOP_FOREGROUND_REMOVE);
         }
@@ -122,9 +122,9 @@ public class WatchService extends Service {
         return START_STICKY;
     }
 
-    /** 是否显示常驻的后台监听通知（默认显示，关掉后会被系统停服务） */
+    /** 是否显示常驻的后台监听通知（默认关闭，通知栏保持干净） */
     private boolean fgNotify() {
-        return sp.getBoolean("fg_notify", true);
+        return sp.getBoolean("fg_notify", false);
     }
 
     /** 服务没在跑时，各处统一用这个方法把它拉起来 */
