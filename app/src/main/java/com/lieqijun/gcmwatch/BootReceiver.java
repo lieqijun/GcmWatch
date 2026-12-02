@@ -10,7 +10,7 @@ public class BootReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
         SharedPreferences sp = context.getSharedPreferences(WatchService.PREF, Context.MODE_PRIVATE);
-        if (!sp.getBoolean("running", false)) {
+        if (!WatchService.wantWatch(sp)) {
             return;
         }
         String action = intent == null ? null : intent.getAction();

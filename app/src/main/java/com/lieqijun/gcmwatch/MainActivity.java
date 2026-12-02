@@ -39,7 +39,6 @@ public class MainActivity extends Activity {
     private Button btnTest;
     private Button btnCheck;
     private CheckBox cbBoot;
-    private CheckBox cbFgNotify;
     private LinearLayout llApps;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -62,18 +61,23 @@ public class MainActivity extends Activity {
     private final Runnable tick = new Runnable() {
         @Override
         public void run() {
-            boolean running = sp.getBoolean("running", false);
+            // want 是用户意图，running 是服务此刻在不在跑。没有前台服务之后两者会经常不一致：
+            // 用户想监听，但服务可能刚被系统停掉，这时要靠兜底拉回来
+            boolean want = WatchService.wantWatch(sp);
+            boolean running = sp.getBoolean(WatchService.KEY_RUNNING, false);
             long last = sp.getLong("lastPoll", 0);
             long age = last == 0 ? -1 : (System.currentTimeMillis() - last) / 1000;
-            boolean alive = age >= 0 && age < 40;
 
             String head;
-            if (!running) {
+            if (!want) {
                 head = "【已停止】 ";
-            } else if (alive) {
-                head = "【运行中】 ";
+            } else if (!running) {
+                head = "【后台兜底·15 分钟一次】 ";
+            } else if (age > 60) {
+                // 进程被强杀时 onDestroy 不会执行，running 会残留成 true，用上次检查时间兜底判断
+                head = "【服务可能已停】 ";
             } else {
-                head = "【服务没在跑】 ";
+                head = "【运行中】 ";
             }
 
             String tail;
@@ -86,7 +90,7 @@ public class MainActivity extends Activity {
             }
 
             tvStatus.setText(head + sp.getString("status", "未启动") + tail);
-            btnToggle.setText(running ? "停止监听" : "开始监听");
+            btnToggle.setText(want ? "停止监听" : "开始监听");
             ui.postDelayed(this, 1000);
         }
     };
@@ -106,7 +110,6 @@ public class MainActivity extends Activity {
         btnTest = findViewById(R.id.btnTest);
         btnCheck = findViewById(R.id.btnCheck);
         cbBoot = findViewById(R.id.cbBoot);
-        cbFgNotify = findViewById(R.id.cbFgNotify);
         llApps = findViewById(R.id.llApps);
 
         btnPerm.setOnClickListener(v -> {
@@ -117,30 +120,19 @@ public class MainActivity extends Activity {
 
         btnBattery.setOnClickListener(v -> requestIgnoreBattery());
 
-        // 两个开关都是「立即生效」，不用重启应用
+        // 开机自启开关立即生效，不用重启应用
         cbBoot.setChecked(sp.getBoolean("boot_start", true));
         cbBoot.setOnCheckedChangeListener((b, checked) ->
                 sp.edit().putBoolean("boot_start", checked).apply());
 
-        cbFgNotify.setChecked(sp.getBoolean("fg_notify", true));
-        cbFgNotify.setOnCheckedChangeListener((b, checked) -> {
-            sp.edit().putBoolean("fg_notify", checked).apply();
-            // 服务在跑就发一次 ACT_POLL：onStartCommand 会按新设置重新决定要不要进前台
-            if (sp.getBoolean("running", false)) {
-                Intent i = new Intent(MainActivity.this, WatchService.class);
-                i.setAction(WatchService.ACT_POLL);
-                try {
-                    startForegroundService(i);
-                } catch (Throwable ignored) {
-                }
-            }
-        });
-
         btnToggle.setOnClickListener(v -> {
-            if (sp.getBoolean("running", false)) {
+            if (WatchService.wantWatch(sp)) {
+                // 先清意图再停服务，否则 onDestroy 之后的兜底会把它又拉起来
+                sp.edit().putBoolean(WatchService.KEY_WANT, false).apply();
                 WatchJob.cancel(this);
                 stopService(new Intent(this, WatchService.class));
             } else {
+                sp.edit().putBoolean(WatchService.KEY_WANT, true).apply();
                 WatchService.start(this);
                 WatchJob.schedule(this);
             }
@@ -151,18 +143,26 @@ public class MainActivity extends Activity {
         btnTest.setOnClickListener(v -> WatchService.testNotification(this));
 
         btnCheck.setOnClickListener(v -> {
+            if (!WatchService.wantWatch(sp)) {
+                Toast.makeText(this, "先点「开始监听」", Toast.LENGTH_SHORT).show();
+                return;
+            }
             Intent i = new Intent(this, WatchService.class);
             i.setAction(WatchService.ACT_POLL);
-            startForegroundService(i);
-            Toast.makeText(this, "已请求立即检查", Toast.LENGTH_SHORT).show();
+            try {
+                startService(i);
+                Toast.makeText(this, "已请求立即检查", Toast.LENGTH_SHORT).show();
+            } catch (Throwable t) {
+                Toast.makeText(this, "服务没能启动，先点「开始监听」", Toast.LENGTH_SHORT).show();
+            }
         });
 
         // 点顶部那一行可以重新检测 root：
         // 第一次弹 su 授权框时如果点慢了，会按超时判成未授权
         tvRoot.setOnClickListener(v -> checkRoot(true));
 
-        // 之前开过监听、但进程被清了：一打开界面就自动把服务拉回来
-        if (sp.getBoolean("running", false)) {
+        // 之前开过监听、但服务被系统停了：一打开界面就自动把服务拉回来
+        if (WatchService.wantWatch(sp)) {
             WatchService.start(this);
             WatchJob.schedule(this);
         }
@@ -317,11 +317,14 @@ public class MainActivity extends Activity {
                     rootRetry = 0;
                     // 只在真的找到库时才触发一次立即检查；
                     // 没找到时文本里也有 "gcmstatus" 字样，别再拿它当判据
-                    if (text.contains(" · 数据库 ") && sp.getBoolean("running", false)) {
+                    if (text.contains(" · 数据库 ") && WatchService.wantWatch(sp)) {
                         // root 刚接通：让服务马上按新路径重建一次基线
                         Intent i = new Intent(MainActivity.this, WatchService.class);
                         i.setAction(WatchService.ACT_POLL);
-                        startForegroundService(i);
+                        try {
+                            startService(i);
+                        } catch (Throwable ignored) {
+                        }
                     }
                 } else {
                     // 重装后 UID 变了，root 管理器要重新记一次授权。
