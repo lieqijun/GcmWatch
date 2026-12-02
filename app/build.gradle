@@ -20,11 +20,11 @@ def appVersionName = System.getenv("APP_VERSION_NAME") ?: "1.8"
 def appVersionCode = (System.getenv("APP_VERSION_CODE") ?: "10").toInteger()
 
 android {
-    namespace 'com.gcmwatch'
+    namespace 'com.lieqijun.gcmwatch'
     compileSdk 34
 
     defaultConfig {
-        applicationId "com.gcmwatch"
+        applicationId "com.lieqijun.gcmwatch"
         minSdk 26
         targetSdk 34
         versionCode appVersionCode

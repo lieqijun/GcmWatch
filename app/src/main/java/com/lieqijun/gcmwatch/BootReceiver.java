@@ -1,4 +1,4 @@
-package com.gcmwatch;
+package com.lieqijun.gcmwatch;
 
 import android.content.BroadcastReceiver;
 import android.content.Context;

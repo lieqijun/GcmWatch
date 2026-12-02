@@ -74,7 +74,7 @@
             android:name=".WakeReceiver"
             android:exported="false">
             <intent-filter>
-                <action android:name="com.gcmwatch.WAKE" />
+                <action android:name="com.lieqijun.gcmwatch.WAKE" />
             </intent-filter>
         </receiver>
 

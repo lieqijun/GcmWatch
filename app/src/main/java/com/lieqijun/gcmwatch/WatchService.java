@@ -1,4 +1,4 @@
-package com.gcmwatch;
+package com.lieqijun.gcmwatch;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -32,7 +32,7 @@ public class WatchService extends Service {
     static final long POLL_MS = 8000L;
     static final String DEFAULT_WATCH = "com.tencent.mm";
 
-    static final String ACT_POLL = "com.gcmwatch.POLL_NOW";
+    static final String ACT_POLL = "com.lieqijun.gcmwatch.POLL_NOW";
 
     private SharedPreferences sp;
     private volatile boolean running;

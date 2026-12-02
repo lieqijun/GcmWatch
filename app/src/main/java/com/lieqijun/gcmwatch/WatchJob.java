@@ -1,4 +1,4 @@
-package com.gcmwatch;
+package com.lieqijun.gcmwatch;
 
 import android.app.job.JobInfo;
 import android.app.job.JobParameters;

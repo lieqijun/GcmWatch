@@ -1,4 +1,4 @@
-package com.gcmwatch;
+package com.lieqijun.gcmwatch;
 
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -14,7 +14,7 @@ import android.content.SharedPreferences;
  */
 public class WakeReceiver extends BroadcastReceiver {
 
-    static final String ACTION = "com.gcmwatch.WAKE";
+    static final String ACTION = "com.lieqijun.gcmwatch.WAKE";
 
     @Override
     public void onReceive(Context context, Intent intent) {

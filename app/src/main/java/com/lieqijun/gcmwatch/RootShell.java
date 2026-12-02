@@ -1,4 +1,4 @@
-package com.gcmwatch;
+package com.lieqijun.gcmwatch;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;

@@ -29,7 +29,10 @@ database.noteAppMessage(msg.category, DataMessageStanza.ADAPTER.encodedSize(msg)
 
 功能不变，把每 8 秒一次的 root 开销压下去。
 
-- **常驻 root shell**：以前一轮轮询最多 fork 四次 `su`（stat + 主库 + `-wal` + `-shm`），
+**包名从 `com.gcmwatch` 改为 `com.lieqijun.gcmwatch`**，签名换成 `app.p12`。
+包名不同 = 系统视为另一个应用，旧版要先手动卸载（`adb uninstall com.gcmwatch`）。
+
+- **常驻 root shell**：以前一轮轮询最多 fork 四次 `su`（stat + 主库 + `-wal` / `-shm`），
   一天上万次；现在开一个常驻 shell，命令写进 stdin、用哨兵行取回结果。
   会话异常（授权被收回 / shell 退出 / 超时）立刻作废，退回一次性 su，不会变成新故障
 - 修了超时形同虚设的问题：旧代码在调用线程 drain stdout，进程卡住就永远阻塞，
@@ -142,7 +145,7 @@ SHA-256   e1:6f:94:32:a2:4a:96:06:ee:8a:54:48:79:72:53:5d:c3:f0:8b:cc:6b:1f:aa:4
 ## 目录
 
 ```
-app/src/main/java/com/gcmwatch/
+app/src/main/java/com/lieqijun/gcmwatch/
     MainActivity.java            界面：root 检查、启停、勾选应用
     WatchService.java            前台服务：轮询 + 弹通知
     GcmDb.java                   读 microG 的 gcmstatus 库
