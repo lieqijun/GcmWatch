@@ -9,6 +9,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
+import android.os.Build;
 import android.os.IBinder;
 
 import java.text.SimpleDateFormat;
@@ -24,20 +26,30 @@ import java.util.concurrent.TimeUnit;
 /**
  * 轮询 microG 的 gcmstatus 库，计数变大就弹「新消息」通知。
  *
- * 注意这里**不用前台服务**：状态栏里不会常驻任何通知。
- * 代价是 App 退到后台后，系统可能把服务停掉（AOSP 的后台服务限制，LineageOS 也一样遵守）。
- * 兜底靠 WatchJob 每 15 分钟唤醒一次，以及打开界面时自动把服务拉回来。
- * 所以「用户想不想监听」记在 want 上，「服务此刻在不在跑」记在 running 上，两者不能混。
+ * 必须以前台服务运行：实测去掉前台身份后，App 退到后台约 1 分钟服务就会被系统停掉
+ * （AOSP 的后台服务限制，LineageOS 一样遵守），15 分钟的 JobScheduler 兜底在 Doze 下
+ * 可能拖到几十分钟，对「微信消息提醒」来说等于失效。
+ * 常驻通知已压到 IMPORTANCE_MIN：不响、不亮、不角标，只在通知栏占一行。
+ *
+ * 「用户想不想监听」记在 want 上，「服务此刻在不在跑」记在 running 上，两者不能混：
+ * 服务被停掉时 running 变 false，拿它当兜底判据会导致永远不再拉起。
  */
 public class WatchService extends Service {
 
     static final String PREF = "gcmwatch";
+    static final String CH_FG = "fg";
     static final String CH_MSG = "msg";
+    static final int FG_ID = 1001;
     static final long POLL_MS = 8000L;
     static final String DEFAULT_WATCH = "com.tencent.mm";
 
-    /** 用户意图：开关打开着就该监听（服务被系统停掉后仍为 true，用来让兜底把它拉回来） */
-    static final String KEY_WANT = "want";
+    /**
+     * 用户意图：开关打开着就该监听（服务被系统停掉后仍为 true，用来让兜底把它拉回来）。
+     * 用 want_v2 而不是 want：上一版（去掉前台服务那版）的迁移逻辑看的是 running，
+     * 服务被停掉时 running 已经是 false，于是把 want 错误地写成了 false。
+     * 换一个键重新判定一次，否则升级后仍然不会监听。
+     */
+    static final String KEY_WANT = "want_v2";
     /** 服务实际状态：onStartCommand 置 true，onDestroy 置 false */
     static final String KEY_RUNNING = "running";
 
@@ -45,6 +57,8 @@ public class WatchService extends Service {
 
     private SharedPreferences sp;
     private volatile boolean running;
+    private String lastFgText = "";
+    private long lastFgUpdate;
 
     /**
      * 单线程轮询器。
@@ -64,6 +78,7 @@ public class WatchService extends Service {
             }
             try {
                 pollOnce(WatchService.this);
+                refreshFg();
             } catch (Throwable e) {
                 sp.edit().putString("status", "出错: " + e).apply();
             }
@@ -83,6 +98,20 @@ public class WatchService extends Service {
         String action = intent == null ? null : intent.getAction();
         sp.edit().putBoolean(KEY_RUNNING, true).apply();
 
+        if (!startAsForeground()) {
+            // 前台服务起不来（Android 14 后台启动限制等），别再空转
+            sp.edit().putBoolean(KEY_RUNNING, false)
+                    .putString("status", "前台服务启动被系统拒绝").apply();
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        // 用户关掉了「显示后台监听通知」：先按系统要求进前台（否则 startForegroundService
+        // 会在 5 秒后抛异常），再立刻退出前台身份、把通知收掉。服务照常跑，
+        // 代价是失去前台优先级 —— 实测这样会被系统在 1 分钟后停掉，靠兜底续命。
+        if (!fgNotify()) {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        }
+
         if (!running) {
             running = true;
             sched.scheduleWithFixedDelay(task, 0, POLL_MS, TimeUnit.MILLISECONDS);
@@ -93,20 +122,34 @@ public class WatchService extends Service {
         return START_STICKY;
     }
 
+    /** 是否显示常驻的后台监听通知（默认显示，关掉后会被系统停服务） */
+    private boolean fgNotify() {
+        return sp.getBoolean("fg_notify", true);
+    }
+
     /** 服务没在跑时，各处统一用这个方法把它拉起来 */
     static void start(Context ctx) {
-        // 不能用 startForegroundService：本服务不进前台，5 秒内不调 startForeground 会直接崩
         try {
-            ctx.startService(new Intent(ctx, WatchService.class));
-        } catch (Throwable ignored) {
-            // App 在后台时 startService 会被拒，交给 WatchJob 的 15 分钟兜底
+            ctx.startForegroundService(new Intent(ctx, WatchService.class));
+        } catch (Throwable t) {
+            try {
+                ctx.startService(new Intent(ctx, WatchService.class));
+            } catch (Throwable ignored) {
+            }
         }
     }
 
-    /** 用户是否希望监听（老版本只有 running，做一次迁移） */
+    /**
+     * 用户是否希望监听。
+     *
+     * 判据不能只看 running：服务被系统停掉时 running 已经是 false，
+     * 那样会被误判成「用户主动停止」，界面显示已停止、也不再有兜底。
+     * 只要建立过基线（init）就说明用户本来在用，按「继续监听」处理。
+     */
     static boolean wantWatch(SharedPreferences sp) {
         if (!sp.contains(KEY_WANT)) {
-            sp.edit().putBoolean(KEY_WANT, sp.getBoolean(KEY_RUNNING, false)).apply();
+            boolean used = sp.getBoolean("init", false) || sp.getBoolean(KEY_RUNNING, false);
+            sp.edit().putBoolean(KEY_WANT, used).apply();
         }
         return sp.getBoolean(KEY_WANT, false);
     }
@@ -221,11 +264,84 @@ public class WatchService extends Service {
         if (nm == null) {
             return;
         }
+        // 常驻通知压到最低重要性：不响、不亮、不角标，只在通知栏占一行
+        NotificationChannel fg = new NotificationChannel(CH_FG, "后台监听",
+                NotificationManager.IMPORTANCE_MIN);
+        fg.setShowBadge(false);
+        fg.setSound(null, null);
+        nm.createNotificationChannel(fg);
+
         NotificationChannel msg = new NotificationChannel(CH_MSG, "新消息提醒",
                 NotificationManager.IMPORTANCE_HIGH);
         msg.enableVibration(true);
         msg.setShowBadge(true);
         nm.createNotificationChannel(msg);
+    }
+
+    /** @return 前台服务是否真的起来了 */
+    private boolean startAsForeground() {
+        Notification n = buildFg(sp.getString("status", "启动中…"));
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                // Android 14 起从 BOOT_COMPLETED 拉 dataSync 类型会被拒，
+                // specialUse 是官方给这种「确实不属于现有类型」的常驻用途留的口子
+                try {
+                    startForeground(FG_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+                    return true;
+                } catch (Throwable ignored) {
+                    startForeground(FG_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                    return true;
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(FG_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            } else {
+                startForeground(FG_ID, n);
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private Notification buildFg(String text) {
+        return new Notification.Builder(this, CH_FG)
+                .setSmallIcon(R.drawable.ic_launcher)
+                .setContentTitle("消息监听")
+                .setContentText(text)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .build();
+    }
+
+    /**
+     * 把 prefs 里的状态刷到常驻通知上。
+     * 以前每 8 秒轮询都重发一次通知，纯属浪费 binder 调用，这里做 30 秒节流。
+     */
+    private void refreshFg() {
+        if (!fgNotify()) {
+            return;
+        }
+        String text = sp.getString("status", "");
+        if (text.equals(lastFgText)) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        boolean heartbeat = text.startsWith("监听中");
+        if (heartbeat && now - lastFgUpdate < 30000L) {
+            return;
+        }
+        lastFgText = text;
+        lastFgUpdate = now;
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        if (nm == null) {
+            return;
+        }
+        try {
+            nm.notify(FG_ID, buildFg(text));
+        } catch (Throwable ignored) {
+        }
     }
 
     /** 只报「哪个应用有新消息」，最多带个增量条数，不含内容 */

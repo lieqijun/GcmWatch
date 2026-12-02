@@ -21,9 +21,17 @@ jobs:
       # 签名库在私有仓库 lieqijun/keystore，用 KEYSTORE_TOKEN 拉下来放到 workspace 下
       KEYSTORE_FILE: ${{ github.workspace }}/keystore/app.p12
       KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      # 让 job 内所有 date / 构建脚本按北京时间走
+      # （日志行首那个带 Z 的时间戳是 runner 打的 UTC，改不了；这里管的是命令输出）
+      TZ: Asia/Shanghai
     steps:
       - name: 取源码
         uses: actions/checkout@v4
+
+      - name: 打印构建时间
+        run: |
+          echo "北京时间：$(date '+%Y-%m-%d %H:%M:%S %Z')"
+          echo "BUILD_TIME=$(date '+%Y-%m-%d %H:%M')" >> "$GITHUB_ENV"
 
       - name: 取签名库（私有仓库）
         uses: actions/checkout@v4
@@ -92,7 +100,7 @@ jobs:
           fi
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           echo "code=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
-          echo "版本：$NAME (${GITHUB_RUN_NUMBER})"
+          echo "版本：$NAME (${GITHUB_RUN_NUMBER})  构建于 $BUILD_TIME（北京时间）"
 
       - name: 构建签名 APK
         env:
@@ -127,6 +135,10 @@ jobs:
           mkdir -p release-out
           cp app/build/outputs/apk/release/app-release.apk "release-out/gcmwatch-${{ github.ref_name }}.apk"
           ls -l release-out
+
+      - name: 追加构建时间到发布说明
+        if: startsWith(github.ref, 'refs/tags/')
+        run: printf '\n---\n\n构建于 %s（北京时间）\n' "$BUILD_TIME" >> RELEASE_NOTES.md
 
       - name: 发布 Release
         if: startsWith(github.ref, 'refs/tags/')

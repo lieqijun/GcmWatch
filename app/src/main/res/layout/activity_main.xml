@@ -103,13 +103,13 @@
             android:text="开机自动启动"
             android:textSize="14sp" />
 
-        <TextView
+        <CheckBox
+            android:id="@+id/cbFgNotify"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:textSize="12sp"
-            android:textColor="#666666"
-            android:text="本应用不占用通知栏。系统清理后台时监听服务可能被停，此时由系统每 15 分钟调度检查一次；打开本界面会立刻恢复连续监听。" />
+            android:checked="true"
+            android:text="显示后台监听通知（建议保持开启）\n关掉后通知栏干净，但服务会被系统在约 1 分钟内停掉，消息提醒要等 15 分钟兜底"
+            android:textSize="14sp" />
 
         <TextView
             android:layout_width="match_parent"

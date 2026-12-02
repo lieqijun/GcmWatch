@@ -39,13 +39,12 @@ database.noteAppMessage(msg.category, DataMessageStanza.ADAPTER.encodedSize(msg)
   后面的 `waitFor(40s)` 根本执行不到
 - 主库 / `-wal` / `-shm` 合成一条命令抓取，并校验 SQLite 文件头；副本优先只读打开
 - 轮询改成单线程定时器，「立即检查」不再和定时轮询并发抢 su
-- 通知带增量条数
+- 通知带增量条数；常驻通知 30 秒节流
 - 补 `QUERY_ALL_PACKAGES`：否则拿不到未声明应用的名称和启动 Intent，通知点不开
 - `WakeReceiver` 不再导出
-- **不再使用前台服务，通知栏彻底干净**：服务改成普通后台服务，没有任何常驻通知。
-  代价是 App 退到后台后系统可能停掉服务（AOSP 的后台服务限制，LineageOS 一样遵守），
-  靠 `WatchJob` 每 15 分钟拉回 + 打开界面立即恢复。界面里的「服务没在跑」就是这个状态
-- **「开机自动启动」开关**：只拦真正的开机广播，应用被覆盖安装时仍然会把服务接回来
+- **常驻通知压到最低重要性**（`IMPORTANCE_MIN`）：不响、不亮、不角标，只在通知栏占一行。
+  前台服务身份必须保留 —— 实测去掉后服务会被系统在约 1 分钟内停掉，消息提醒要等 15 分钟兜底
+- **「开机自动启动」和「显示后台监听通知」两个开关**，都默认开、立即生效
 - **「请求忽略电池优化」和通知权限都改成启动时自动请求**：进白名单后按钮直接消失。
   电池优化只自动弹一次，拒绝后靠按钮手动补
 - **去掉 LSPosed 相关的一切**：`XposedEntry`、`META-INF/xposed/` 元数据、libxposed 依赖和 ProGuard 规则。
@@ -141,9 +140,8 @@ SHA-256   e1:6f:94:32:a2:4a:96:06:ee:8a:54:48:79:72:53:5d:c3:f0:8b:cc:6b:1f:aa:4
 ## 已知限制
 
 - 前台时轮询间隔 8 秒，通知最多延迟 8 秒。想更快就改 `WatchService.POLL_MS`
-- **没有前台服务**，所以 App 退到后台一段时间后系统可能停掉监听服务（这是 AOSP 的后台服务限制，
-  原生/类原生系统一样适用）。停掉后最多要等 15 分钟 `WatchJob` 唤醒才恢复，
-  打开一次界面也会立刻恢复。界面顶部会显示「服务没在跑」
+- **关掉「显示后台监听通知」会让服务在约 1 分钟后被系统停掉**（AOSP 的后台服务限制），
+  之后只能靠 `WatchJob` 每 15 分钟兜底，Doze 下可能更久。默认是开启的，不建议关
 - WAL 抓取时撞上 microG 写入，快照可能不完整，会自动退回只读主库（那一次可能漏，下一条补差额）
 - microG 数据目录既不是 `com.google.android.gms` 也不是 `com.microg.gms` 等候选包名时读不到（界面会列出实际内容）
 
@@ -152,9 +150,9 @@ SHA-256   e1:6f:94:32:a2:4a:96:06:ee:8a:54:48:79:72:53:5d:c3:f0:8b:cc:6b:1f:aa:4
 ```
 app/src/main/java/com/lieqijun/gcmwatch/
     MainActivity.java            界面：root 检查、启停、勾选应用
-    WatchService.java            后台服务：轮询 + 弹通知（不占通知栏）
+    WatchService.java            前台服务：轮询 + 弹通知
     GcmDb.java                   读 microG 的 gcmstatus 库
     RootShell.java               执行 su 命令：常驻 shell 优先，异常退回一次性 su
     BootReceiver.java            开机自启
-    WatchJob.java                JobScheduler 兜底，每 15 分钟拉回服务
+    WatchJob.java                JobScheduler 兜底，每 15 分钟检查一次
 ```

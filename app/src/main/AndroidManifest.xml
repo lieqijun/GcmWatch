@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- 界面上「请求忽略电池优化」要用系统弹窗，必须声明这条权限；
@@ -41,10 +44,18 @@
             </intent-filter>
         </activity>
 
-        <!-- 普通后台服务，不进前台、不占通知栏。被系统停掉后由 WatchJob 每 15 分钟拉回 -->
+        <!-- 前台服务：去掉前台身份后服务会被系统在 1 分钟内停掉，实测不可用。
+             常驻通知已压到最低重要性，不响不亮不角标 -->
         <service
             android:name=".WatchService"
-            android:exported="false" />
+            android:exported="false"
+            android:foregroundServiceType="dataSync|specialUse">
+            <!-- Android 14 起禁止从 BOOT_COMPLETED 拉起 dataSync 类型的前台服务，
+                 这里多声明一个 specialUse 兜底，启动被拒时自动切换 -->
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="轮询本机 microG 的推送计数并生成新消息提醒，没有可用的公开 API" />
+        </service>
 
         <service
             android:name=".WatchJob"
