@@ -122,6 +122,16 @@ gradle :app:assembleRelease
 
 不配签名也能构建，release 会退回 debug 签名（只适合本地试装）。
 
+### 当前签名（对一下，别装错包）
+
+```
+证书 DN   OU=PKI, CN=app          （alias: app）
+SHA-256   e1:6f:94:32:a2:4a:96:06:ee:8a:54:48:79:72:53:5d:c3:f0:8b:cc:6b:1f:aa:46:a7:14:61:f1:3b:8b:e8:f0
+```
+
+换密钥 = 已装用户必须卸载重装、数据清空。签名一旦换过，`adb install` 会报
+`INSTALL_FAILED_UPDATE_INCOMPATIBLE`，不是包坏了。
+
 
 ## 使用
 
