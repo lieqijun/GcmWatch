@@ -8,13 +8,11 @@
 -keep class com.gcmwatch.BootReceiver { *; }
 -keep class com.gcmwatch.WakeReceiver { *; }
 
-# 去掉日志调用的字符串拼接开销
+# 只去掉 v/d 级日志的字符串拼接开销。
+# i/w/e 必须留着：LSPosed 模块的 hook 结果全靠 Log 输出，删掉就没法排查了。
 -assumenosideeffects class android.util.Log {
     public static int v(...);
     public static int d(...);
-    public static int i(...);
-    public static int w(...);
-    public static int e(...);
 }
 
 # ---- LSPosed / libxposed 模块规则（官方要求）----

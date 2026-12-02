@@ -4,11 +4,22 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!--
+      要拿到任意被监听应用的名字和启动 Intent。targetSdk 30 起有包可见性限制，
+      没有这条时 getApplicationInfo()/getLaunchIntentForPackage() 对未声明的包会直接抛异常，
+      通知里就只剩包名、点了也打不开。本应用是 root 工具、不上架，用这条最省事。
+    -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
     <queries>
         <package android:name="com.tencent.mm" />
         <package android:name="com.google.android.gms" />
+        <package android:name="com.microg.gms" />
+        <package android:name="app.revanced.android.gms" />
+        <package android:name="com.mgoogle.android.gms" />
     </queries>
 
     <application
@@ -32,7 +43,13 @@
         <service
             android:name=".WatchService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="dataSync|specialUse">
+            <!-- Android 14 起禁止从 BOOT_COMPLETED 拉起 dataSync 类型的前台服务，
+                 这里多声明一个 specialUse 兜底，启动被拒时自动切换 -->
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="轮询本机 microG 的推送计数并生成新消息提醒，没有可用的公开 API" />
+        </service>
 
         <service
             android:name=".WatchJob"
@@ -48,9 +65,10 @@
             </intent-filter>
         </receiver>
 
+        <!-- 只给 root 侧看门狗用：shell / root 发显式广播不受 exported 限制，不必对外开放 -->
         <receiver
             android:name=".WakeReceiver"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="com.gcmwatch.WAKE" />
             </intent-filter>

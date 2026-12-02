@@ -2,6 +2,23 @@ plugins {
     id 'com.android.application'
 }
 
+// ---- 签名 ----
+// 参数全部走环境变量，仓库里不放任何密钥。
+//   KEYSTORE_FILE         p12 的绝对路径（CI 里是拉下来的私有 keystore 仓库）
+//   KEYSTORE_PASSWORD     库密码
+//   KEYSTORE_ALIAS        密钥别名（CI 里由 keytool 自动探测后注入）
+//   KEYSTORE_KEY_PASSWORD 密钥密码，不填则与库密码相同
+def ksPath = System.getenv("KEYSTORE_FILE")
+def ksPass = System.getenv("KEYSTORE_PASSWORD")
+def ksAlias = System.getenv("KEYSTORE_ALIAS")
+def ksKeyPass = System.getenv("KEYSTORE_KEY_PASSWORD") ?: ksPass
+def hasKeystore = ksPath && ksPass && ksAlias && new File(ksPath).exists()
+
+// ---- 版本号 ----
+// CI 里由 tag / run number 注入，本地构建用下面的默认值
+def appVersionName = System.getenv("APP_VERSION_NAME") ?: "1.8"
+def appVersionCode = (System.getenv("APP_VERSION_CODE") ?: "10").toInteger()
+
 android {
     namespace 'com.gcmwatch'
     compileSdk 34
@@ -10,26 +27,39 @@ android {
         applicationId "com.gcmwatch"
         minSdk 26
         targetSdk 34
-        versionCode 9
-        versionName "1.7"
+        versionCode appVersionCode
+        versionName appVersionName
         // 只保留中文资源，去掉 AAPT 带入的其他语言
         resourceConfigurations += ['zh']
     }
 
+    signingConfigs {
+        release {
+            if (hasKeystore) {
+                storeFile new File(ksPath)
+                storePassword ksPass
+                keyAlias ksAlias
+                keyPassword ksKeyPass
+                // p12 一律按 PKCS12 处理，别让 AGP 去猜 JKS
+                storeType 'PKCS12'
+                v1SigningEnabled true
+                v2SigningEnabled true
+            }
+        }
+    }
+
     buildTypes {
         debug {
-            // 用 R8 把 debug 包也压一遍：只保留真正用到的类，顺带删掉没引用的资源
-            minifyEnabled true
-            shrinkResources true
-            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'),
-                    'proguard-rules.pro'
+            // debug 包不压：本地排查和 CI 都更快，反正只用来开发
+            minifyEnabled false
         }
         release {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'),
                     'proguard-rules.pro'
-            // 不配置签名，只用 debug 包
+            // 配了签名库就用正式签名；本地没配则退回 debug 签名，保证能装能测
+            signingConfig(hasKeystore ? signingConfigs.release : signingConfigs.debug)
         }
     }
 

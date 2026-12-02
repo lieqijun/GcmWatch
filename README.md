@@ -25,6 +25,24 @@ database.noteAppMessage(msg.category, DataMessageStanza.ADAPTER.encodedSize(msg)
 - 不启动微信，微信可以一直冻着
 - 拿不到消息内容（`app_data` 是密文），只能提示「有新消息」
 
+## v1.8 变化（正式签名 + 性能清理）
+
+功能不变，把每 8 秒一次的 root 开销压下去。
+
+- **常驻 root shell**：以前一轮轮询最多 fork 四次 `su`（stat + 主库 + `-wal` + `-shm`），
+  一天上万次；现在开一个常驻 shell，命令写进 stdin、用哨兵行取回结果。
+  会话异常（授权被收回 / shell 退出 / 超时）立刻作废，退回一次性 su，不会变成新故障
+- 修了超时形同虚设的问题：旧代码在调用线程 drain stdout，进程卡住就永远阻塞，
+  后面的 `waitFor(40s)` 根本执行不到
+- 主库 / `-wal` / `-shm` 合成一条命令抓取，并校验 SQLite 文件头；副本优先只读打开
+- 轮询改成单线程定时器，「立即检查」不再和定时轮询并发抢 su
+- 通知带增量条数；前台通知 30 秒节流
+- 补 `QUERY_ALL_PACKAGES`：否则拿不到未声明应用的名称和启动 Intent，通知点不开
+- Android 14 从 `BOOT_COMPLETED` 拉起 `dataSync` 前台服务会被拒，加了 `specialUse` 兜底
+- `WakeReceiver` 不再导出
+
+**签名换成 `gcmwatch.p12`，和 v1.7 的 debug 签名不兼容，升级要先卸载旧版。**
+
 ## v1.6 变化（su 被 DenyList / Zygisk 藏起来）
 
 现象：`Cannot run program "/debug_ramdisk/su": error=2`，所有候选路径都 ENOENT，但 Magisk 里已经勾了授权。
@@ -74,12 +92,35 @@ database.noteAppMessage(msg.category, DataMessageStanza.ADAPTER.encodedSize(msg)
 
 ## 编译与发布（GitHub Actions）
 
-- push 到 `main`：只构建，产物在 Actions 的 Artifacts 里（`gcmwatch-debug.zip`）
+构建的是 **签名 release 包**，签名参数全部走环境变量，仓库里不放密钥：
+
+| 名字 | 在哪 | 用途 |
+|---|---|---|
+| `KEYSTORE_TOKEN` | Repository secret | 拉私有仓库 `lieqijun/keystore`（里面有 `gcmwatch.p12`） |
+| `KEYSTORE_PASSWORD` | Repository secret | p12 的库密码 |
+| `KEYSTORE_FILE` | workflow 里设 | p12 的绝对路径 |
+| `KEYSTORE_ALIAS` | 自动探测 | 由 `keytool` 从 p12 里读出后注入 Gradle |
+| `KEYSTORE_KEY_PASSWORD` | 可选 | 密钥密码，不设则等于库密码 |
+
+- push 到 `main`：构建签名包，产物在 Actions 的 Artifacts 里
 - push 一个 `v*` tag：构建后自动创建 Release，并把 APK 作为附件上传（说明文字取 `RELEASE_NOTES.md`）
+- 构建后会用 `apksigner verify` 校验签名，签名不对直接失败
 
 ```bash
-git tag -a v1.6 -m "GcmWatch v1.6" && git push origin refs/tags/v1.6
+git tag -a v1.8 -m "GcmWatch v1.8" && git push origin refs/tags/v1.8
 ```
+
+本地想签同一份包：
+
+```bash
+export KEYSTORE_FILE=/path/to/gcmwatch.p12
+export KEYSTORE_PASSWORD='...'
+export KEYSTORE_ALIAS=$(keytool -list -v -keystore "$KEYSTORE_FILE" \
+        -storepass "$KEYSTORE_PASSWORD" | sed -n 's/^Alias name: //p' | head -1)
+gradle :app:assembleRelease
+```
+
+不配签名也能构建，release 会退回 debug 签名（只适合本地试装）。
 
 
 ## 使用
@@ -117,7 +158,7 @@ app/src/main/java/com/gcmwatch/
     MainActivity.java            界面：root 检查、启停、勾选应用
     WatchService.java            前台服务：轮询 + 弹通知
     GcmDb.java                   读 microG 的 gcmstatus 库
-    RootShell.java               执行 su 命令、二进制安全地取 stdout
+    RootShell.java               执行 su 命令：常驻 shell 优先，异常退回一次性 su
     BootReceiver.java            开机自启
     WatchJob.java                JobScheduler 兜底
 ```

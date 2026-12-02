@@ -1,43 +1,54 @@
-## v1.7：root 是好的，是命名空间把它挡住了
+## v1.8：正式签名 + 一轮性能清理
 
-v1.6 在两个错误方向上打转（su 被 DenyList 藏、库在 DE 分区），这版是实测定位出来的。
+功能没变，主要把「每 8 秒一次的 root 开销」压下去，并换成正式签名发布。
 
-### 根因
+### ⚠️ 装之前先看
 
-Android 给每个应用进程建了独立的 mount namespace，把别的 app 的数据目录用 tmpfs 盖住：
+v1.7 及之前都是 **debug 签名**，这一版开始用 `gcmwatch.p12` 正式签名。两者证书不同，
+**不能覆盖安装**：
 
-```
-/ /data/data      tmpfs mode=751     ← 整个目录被盖成空的
-/ /data/user      tmpfs mode=751
-/ /data/user_de   tmpfs mode=751
-/data/com.gcmwatch  /data/data/com.gcmwatch   ← 只把它自己的 bind 回来
+```bash
+adb uninstall com.gcmwatch   # 或者手动卸载旧版
 ```
 
-`su` 是从本 app 进程里 fork 出来的，**继承的就是这个 namespace**。所以哪怕返回 `uid=0`，
-`ls /data/data/com.google.android.gms/databases` 也只能得到 `No such file or directory`
-—— 这个路径在它的视角里根本不存在。
+卸载会清掉勾选的应用和基线，装完重新点一次「读取应用列表」→「开始监听」即可。
 
-实测对照（同一台机器、同一个 pid）：
+### 常驻 root shell（最实质的一处）
 
-| 命令 | 结果 |
-|---|---|
-| `ls /data/data/com.google.android.gms/databases` | `No such file or directory` |
-| `nsenter -t 1 -m -- ls /data/data/com.google.android.gms/databases` | `gcmstatus`、`gcmstatus-wal`、`exposure.db`… |
+以前每轮轮询都要 fork 一次 `su`，Magisk 的授权握手 + exec 才是主要成本；
+一次轮询最多要 fork 四次（stat + 主库 + -wal + -shm），一天上万次。
 
-### 这版改了什么
+现在开一个常驻的 root shell，命令写进它的 stdin，用哨兵行取回退出码和内容，
+单条命令的成本从「创建进程」降到「写一次管道」。会话一旦异常（授权被收回、
+shell 意外退出、命令超时）立刻作废，本进程后续全部退回 v1.7 的一次性 su ——
+优化不会变成新故障源。
 
-- `RootShell.run()` 先 `nsenter -t 1 -m -- /system/bin/sh -c '...'` 切到 init 的 namespace 再执行
-- 首次调用自动探测 su 与 nsenter 是否可用，探不到就**原样退回旧行为**，不引入新故障
-- 诊断文本：找到库时显示**完整路径**；找不到时逐包显示「包在不在 / databases 里有什么」，
-  不再把「包装了但 databases 目录还没建」报成「无此包」
-- 删掉 v1.6 加的 DE（`/data/user_de/0`）探测 —— 实测那台机器 DE 下根本没有 `databases` 目录，
-  库就在 CE，多探两个位置纯属噪音
+顺带修了一个一直没生效的超时：旧代码在调用线程里 drain stdout，
+进程一卡住就永远阻塞，后面的 `waitFor(40s)` 根本没机会执行。
 
-### 装完怎么验
+### 其他
 
-1. 点顶部那行，应显示 `root：已授权 · 数据库 /data/data/com.google.android.gms/databases/gcmstatus`
-2. 点「申请通知权限」并允许（v1.6 及之前 `POST_NOTIFICATIONS` 是关的，计数涨了也不会弹）
-3. 点「读取应用列表」，应能看到 `com.tencent.mm` 已注册、`已收 N 条`
+- **快照一次抓全**：主库 / `-wal` / `-shm` 合成一条命令取回，错位窗口小得多，
+  并且加了 SQLite 文件头校验 —— 抓到半截文件会明确报错重试，而不是抛个看不懂的异常
+- **只读优先**：副本先用 `OPEN_READONLY` 打开，失败（缺 `-shm` 的 WAL 库）才退到读写
+- **轮询串行化**：单线程定时器替代「每次 poll 新开线程 + Handler 回调」，
+  「立即检查」不会再和定时轮询抢 su、抢快照
+- **通知带增量**：`微信 有新消息 · 新增 3 条推送`；前台通知 30 秒节流，不再每 8 秒重发
+- **补 `QUERY_ALL_PACKAGES`**：之前对没在 `<queries>` 里声明的应用拿不到名字和启动 Intent，
+  通知只能显示包名、点了也打不开
+- **Android 14 前台服务兜底**：从 `BOOT_COMPLETED` 拉 `dataSync` 类型会被拒，
+  额外声明 `specialUse`，启动失败自动切换
+- `WakeReceiver` 改为不导出，避免任意应用发广播把监听服务拉起来
+- 界面：root 检测和读取列表共用一条工作线程；列表显示最近收报时间、
+  字节数换成 KB/MB；回到界面时先用上次的列表渲染，不必重新 su
+
+### 签名与发布
+
+- `app/build.gradle` 从环境变量读签名参数，仓库里没有任何密钥
+- CI 用 `KEYSTORE_TOKEN` 拉私有仓库 `lieqijun/keystore` 里的 `gcmwatch.p12`，
+  用 `keytool` 自动探测别名，`KEYSTORE_PASSWORD` 作为库密码（密钥密码默认同库密码）
+- 构建后 `apksigner verify` 校验，签名不对直接失败
+- push `main` 出 artifact；打 `v*` tag 自动建 Release 并附上 APK
 
 ## 原理
 

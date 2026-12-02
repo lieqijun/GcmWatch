@@ -9,10 +9,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
 import android.os.Build;
-import android.os.Handler;
 import android.os.IBinder;
-import android.os.Looper;
 
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -20,6 +19,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 public class WatchService extends Service {
 
@@ -32,53 +34,60 @@ public class WatchService extends Service {
 
     static final String ACT_POLL = "com.gcmwatch.POLL_NOW";
 
-    private Handler handler;
     private SharedPreferences sp;
-    private Runnable loop;
     private volatile boolean running;
     private String lastFgText = "";
+    private long lastFgUpdate;
+
+    /**
+     * 单线程轮询器。
+     *
+     * 以前是「Handler 回调 → 每次新开一个线程跑 poll → 跑完再 postDelayed」，
+     * 有两个毛病：每轮都创建一个线程；「立即检查」和定时轮询会同时跑，
+     * 两个线程抢 su、抢数据库快照。换成单线程定时器后，天然串行，
+     * 也不会因为某次 poll 慢而堆出一串线程。
+     */
+    private ScheduledExecutorService sched;
+
+    private final Runnable task = new Runnable() {
+        @Override
+        public void run() {
+            if (!running) {
+                return;
+            }
+            try {
+                poll();
+            } catch (Throwable e) {
+                setStatus("出错: " + e);
+            }
+        }
+    };
 
     @Override
     public void onCreate() {
         super.onCreate();
         sp = getSharedPreferences(PREF, MODE_PRIVATE);
         createChannels(this);
-        handler = new Handler(Looper.getMainLooper());
-        loop = new Runnable() {
-            @Override
-            public void run() {
-                if (!running) {
-                    return;
-                }
-                Thread t = new Thread(new Runnable() {
-                    @Override
-                    public void run() {
-                        try {
-                            poll();
-                        } catch (Throwable e) {
-                            setStatus("出错: " + e.getMessage());
-                        }
-                        handler.postDelayed(WatchService.this.loop, POLL_MS);
-                    }
-                }, "gcm-poll");
-                t.setDaemon(true);
-                t.start();
-            }
-        };
+        sched = Executors.newSingleThreadScheduledExecutor();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? null : intent.getAction();
         sp.edit().putBoolean("running", true).apply();
-        startAsForeground();
+        if (!startAsForeground()) {
+            // 前台服务起不来（Android 14 后台启动限制等），别再空转
+            sp.edit().putBoolean("running", false).putString("status", "前台服务启动被系统拒绝").apply();
+            stopSelf();
+            return START_NOT_STICKY;
+        }
 
         if (!running) {
             running = true;
-            handler.post(loop);
+            sched.scheduleWithFixedDelay(task, 0, POLL_MS, TimeUnit.MILLISECONDS);
         } else if (ACT_POLL.equals(action)) {
-            handler.removeCallbacks(loop);
-            handler.post(loop);
+            // 单线程执行器：这条会排在正在跑的那一轮之后，不会并发
+            sched.submit(task);
         }
         return START_STICKY;
     }
@@ -86,8 +95,8 @@ public class WatchService extends Service {
     @Override
     public void onDestroy() {
         running = false;
-        if (handler != null && loop != null) {
-            handler.removeCallbacks(loop);
+        if (sched != null) {
+            sched.shutdownNow();
         }
         sp.edit().putBoolean("running", false).putString("status", "已停止").apply();
         super.onDestroy();
@@ -128,17 +137,18 @@ public class WatchService extends Service {
         SharedPreferences.Editor ed = sp.edit();
         int notified = 0;
 
-        for (GcmDb.Row row : rows) {
+        for (int i = 0; i < rows.size(); i++) {
+            GcmDb.Row row = rows.get(i);
             long oldCount = sp.getLong("c:" + row.pkg, -1);
             boolean watched = watching.contains(row.pkg);
 
             if (initialized && watched) {
                 if (oldCount < 0) {
                     // 基线建立时这个应用还没有记录（此前零推送），现在第一条来了
-                    notifyMessage(row.pkg);
+                    notifyMessage(row.pkg, row.count);
                     notified++;
                 } else if (row.count > oldCount) {
-                    notifyMessage(row.pkg);
+                    notifyMessage(row.pkg, row.count - oldCount);
                     notified++;
                 }
             }
@@ -150,13 +160,17 @@ public class WatchService extends Service {
             ed.putLong("t:" + row.pkg, row.timestamp);
         }
 
+        long now = System.currentTimeMillis();
         ed.putBoolean("init", true);
         ed.putString("stamp", stamp);
-        ed.putLong("lastPoll", System.currentTimeMillis());
+        ed.putLong("lastPoll", now);
         ed.putInt("notified", notified);
+        if (notified > 0) {
+            ed.putLong("lastNotify", now);
+        }
         ed.apply();
 
-        String time = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
+        String time = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(now));
         if (!initialized) {
             setStatus("基线已建立（" + rows.size() + " 个应用）· 之后的推送才通知");
         } else {
@@ -174,6 +188,7 @@ public class WatchService extends Service {
         NotificationChannel fg = new NotificationChannel(CH_FG, "后台监听",
                 NotificationManager.IMPORTANCE_MIN);
         fg.setShowBadge(false);
+        fg.setSound(null, null);
         nm.createNotificationChannel(fg);
 
         NotificationChannel msg = new NotificationChannel(CH_MSG, "新消息提醒",
@@ -183,45 +198,71 @@ public class WatchService extends Service {
         nm.createNotificationChannel(msg);
     }
 
-    private void startAsForeground() {
-        Notification n = new Notification.Builder(this, CH_FG)
-                .setSmallIcon(R.drawable.ic_launcher)
-                .setContentTitle("微信消息监听")
-                .setContentText(sp.getString("status", "启动中…"))
-                .setOngoing(true)
-                .build();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(FG_ID, n,
-                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        } else {
-            startForeground(FG_ID, n);
+    /** @return 前台服务是否真的起来了 */
+    private boolean startAsForeground() {
+        Notification n = buildFg(sp.getString("status", "启动中…"));
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                // Android 14 起从 BOOT_COMPLETED 拉 dataSync 类型会被拒，
+                // specialUse 是官方给这种「确实不属于现有类型」的常驻用途留的口子
+                try {
+                    startForeground(FG_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+                    return true;
+                } catch (Throwable ignored) {
+                    startForeground(FG_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                    return true;
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(FG_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            } else {
+                startForeground(FG_ID, n);
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
         }
     }
 
+    private Notification buildFg(String text) {
+        return new Notification.Builder(this, CH_FG)
+                .setSmallIcon(R.drawable.ic_launcher)
+                .setContentTitle("消息监听")
+                .setContentText(text)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .build();
+    }
+
+    /**
+     * 状态文本进 prefs（界面每秒读），前台通知则做节流：
+     * 以前每 8 秒轮询都会重发一次通知，纯属浪费 binder 调用。
+     */
     private void setStatus(String text) {
         sp.edit().putString("status", text).apply();
         if (text.equals(lastFgText)) {
             return;
         }
+        long now = System.currentTimeMillis();
+        boolean heartbeat = text.startsWith("监听中");
+        if (heartbeat && now - lastFgUpdate < 30000L) {
+            return;
+        }
         lastFgText = text;
+        lastFgUpdate = now;
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm == null) {
             return;
         }
-        Notification n = new Notification.Builder(this, CH_FG)
-                .setSmallIcon(R.drawable.ic_launcher)
-                .setContentTitle("微信消息监听")
-                .setContentText(text)
-                .setOngoing(true)
-                .build();
         try {
-            nm.notify(FG_ID, n);
+            nm.notify(FG_ID, buildFg(text));
         } catch (Throwable ignored) {
         }
     }
 
-    /** 只报「哪个应用有新消息」，不带条数 */
-    private void notifyMessage(String pkg) {
+    /** 只报「哪个应用有新消息」，最多带个增量条数，不含内容 */
+    private void notifyMessage(String pkg, long delta) {
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm == null) {
             return;
@@ -239,8 +280,10 @@ public class WatchService extends Service {
         Notification.Builder b = new Notification.Builder(this, CH_MSG)
                 .setSmallIcon(R.drawable.ic_launcher)
                 .setContentTitle(label + " 有新消息")
-                .setContentText("点击打开")
+                .setContentText(delta > 0 ? "新增 " + delta + " 条推送 · 点击打开" : "点击打开")
+                .setCategory(Notification.CATEGORY_MESSAGE)
                 .setAutoCancel(true)
+                .setOnlyAlertOnce(false)
                 .setWhen(System.currentTimeMillis())
                 .setShowWhen(true);
         if (pi != null) {
@@ -291,6 +334,7 @@ public class WatchService extends Service {
             s.add(DEFAULT_WATCH);
             p.edit().putStringSet("watching", new HashSet<>(s)).apply();
         }
+        // 必须返回副本：SharedPreferences 返回的 Set 不允许改
         return new HashSet<>(s);
     }
 

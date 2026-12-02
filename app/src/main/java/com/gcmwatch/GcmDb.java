@@ -5,6 +5,8 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -43,38 +45,49 @@ final class GcmDb {
     /** 探测到的库路径，进程内缓存 */
     private static String cachedPath;
 
+    /** SQLite 文件头，用来判断抓到的快照是不是一个完整的库 */
+    private static final byte[] SQLITE_HEADER = sqliteHeader();
+
+    private static byte[] sqliteHeader() {
+        byte[] name = "SQLite format 3".getBytes(StandardCharsets.UTF_8);
+        byte[] out = new byte[name.length + 1];
+        System.arraycopy(name, 0, out, 0, name.length);
+        out[name.length] = 0;
+        return out;
+    }
+
     private GcmDb() {
     }
 
-    /** 返回库文件的绝对路径，找不到返回 null */
+    /**
+     * 返回库文件的绝对路径，找不到返回 null。
+     * 一条 su 命令把「固定路径 + 各候选包名」一次问完，不再分成两次调用。
+     */
     static String path() {
         if (cachedPath != null) {
             return cachedPath;
         }
-        // 第一优先：v1.3 用的固定路径，判断方式也照旧（ls 成功且输出里有这个路径）
-        if (existsLikeV13(DEFAULT_PATH)) {
-            cachedPath = DEFAULT_PATH;
-            return cachedPath;
-        }
-
-        // 兜底：换包名 / 文件名再找（各发行版可能改包名）
-        // 命令末尾一定要有 true：最后一条 [ -f ] 失败会把整条命令的退出码变成 1，
-        // 而命中行已经打在 stdout 里了，不该因为退出码被丢掉。
         StringBuilder cmd = new StringBuilder();
-        for (String pkg : PKGS) {
-            for (String name : DB_NAMES) {
-                String p = BASE + "/" + pkg + "/databases/" + name;
+        cmd.append("[ -f '").append(DEFAULT_PATH).append("' ] && echo '")
+                .append(DEFAULT_PATH).append("'; ");
+        for (int i = 0; i < PKGS.length; i++) {
+            for (int j = 0; j < DB_NAMES.length; j++) {
+                String p = BASE + "/" + PKGS[i] + "/databases/" + DB_NAMES[j];
                 cmd.append("[ -f '").append(p).append("' ] && echo '").append(p).append("'; ");
             }
         }
+        // 命令末尾一定要有 true：最后一条 [ -f ] 失败会把整条命令的退出码变成 1，
+        // 而命中行已经打在 stdout 里了，不该因为退出码被丢掉。
         cmd.append("true");
         RootShell.Result r = RootShell.run(cmd.toString());
         String best = null;
-        for (String line : r.text().split("\n")) {
-            String s = line.trim();
+        String[] lines = r.text().split("\n");
+        for (int i = 0; i < lines.length; i++) {
+            String s = lines[i].trim();
             if (s.isEmpty()) {
                 continue;
             }
+            // 固定路径排在第一行，命中就用它；否则取第一个候选
             if (best == null) {
                 best = s;
             }
@@ -86,11 +99,6 @@ final class GcmDb {
         // 注意：没找到时不要缓存 null，下次调用会重新探测（microG 可能刚建库）
         cachedPath = best;
         return cachedPath;
-    }
-
-    private static boolean existsLikeV13(String p) {
-        RootShell.Result r = RootShell.run("ls -l '" + p + "' 2>/dev/null");
-        return r.ok() && r.text().contains(p);
     }
 
     /** 库文件是否已经生成（microG 从没收到过推送时，这个文件可能还不存在） */
@@ -133,8 +141,8 @@ final class GcmDb {
             // unmount 藏起来了，不是没装 root。
             sb.append("\nsu 文件：");
             String[] probe = {"/system/bin/su", "/debug_ramdisk/su", "/system/xbin/su"};
-            for (String p : probe) {
-                sb.append(p).append(new File(p).exists() ? " 有  " : " 无  ");
+            for (int i = 0; i < probe.length; i++) {
+                sb.append(probe[i]).append(new File(probe[i]).exists() ? " 有  " : " 无  ");
             }
             sb.append("\n弹窗点「允许」；3 秒后自动重测，也可点这行手动重测");
             return sb.toString();
@@ -146,21 +154,22 @@ final class GcmDb {
         String p = path();
         if (p != null) {
             sb.append(" · 数据库 ").append(p);
+            sb.append(" · ").append(RootShell.mode());
             return sb.toString();
         }
 
         // 逐包看两件事：包在不在、databases 目录里有什么。
         // 不再把「包在、但 databases 目录还没建」误报成「无此包」。
         sb.append(" · 没找到 gcmstatus");
-        for (String pkg : PKGS) {
-            String[] parts = look(pkg);
+        for (int i = 0; i < PKGS.length; i++) {
+            String[] parts = look(PKGS[i]);
             if (parts.length < 3) {
                 continue;
             }
             if (oneLine(parts[1]).contains("No such file")) {
                 continue;   // 没装的包不占屏
             }
-            sb.append("\n").append(pkg).append("：").append(listing(parts[2]));
+            sb.append("\n").append(PKGS[i]).append("：").append(listing(parts[2]));
         }
         return sb.toString();
     }
@@ -233,36 +242,80 @@ final class GcmDb {
         File wal = new File(dir, "gcmstatus-wal");
         File shm = new File(dir, "gcmstatus-shm");
 
-        // 每次都清空旧的 -wal/-shm，避免上一次的残留和这次的主库不匹配
-        //noinspection ResultOfMethodCallIgnored
-        wal.delete();
-        //noinspection ResultOfMethodCallIgnored
-        shm.delete();
+        // 每次都清空旧的 -wal/-shm/journal，避免上一次的残留和这次的主库不匹配
+        deleteQuietly(wal);
+        deleteQuietly(shm);
+        deleteQuietly(new File(dir, "gcmstatus-journal"));
 
-        if (!RootShell.pullTo(dbPath, main)) {
+        // 三个文件一条命令取回，快照错位窗口比三次调用小得多
+        byte[][] parts = RootShell.catMany(dbPath, dbPath + "-wal", dbPath + "-shm");
+        if (parts[0].length == 0) {
             cachedPath = null;
             throw new Exception("读不到 " + dbPath + "（su 被拒绝？）");
         }
-        boolean gotWal = RootShell.pullTo(dbPath + "-wal", wal);
-        boolean gotShm = RootShell.pullTo(dbPath + "-shm", shm);
+        if (!hasSqliteHeader(parts[0])) {
+            throw new Exception("快照不是完整的 SQLite 文件（microG 正在写？）");
+        }
+        write(main, parts[0]);
 
-        if (!gotWal || !gotShm) {
-            // 只有主库也能查，但没有 WAL 会漏掉最近的写入
-            //noinspection ResultOfMethodCallIgnored
-            wal.delete();
-            //noinspection ResultOfMethodCallIgnored
-            shm.delete();
+        // 只有主库也能查，但没有 WAL 会漏掉最近的写入；-wal 有而 -shm 没抓到时，
+        // 让 SQLite 自己在缓存目录里重建 -shm，不要拿半套文件去打开
+        if (parts[1].length > 0) {
+            write(wal, parts[1]);
+            if (parts[2].length > 0) {
+                write(shm, parts[2]);
+            }
         }
         return query(main);
     }
 
+    private static boolean hasSqliteHeader(byte[] data) {
+        if (data.length < SQLITE_HEADER.length) {
+            return false;
+        }
+        for (int i = 0; i < SQLITE_HEADER.length; i++) {
+            if (data[i] != SQLITE_HEADER[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static void write(File f, byte[] data) throws Exception {
+        FileOutputStream fo = new FileOutputStream(f);
+        try {
+            fo.write(data);
+            fo.flush();
+        } finally {
+            fo.close();
+        }
+    }
+
+    private static void deleteQuietly(File f) {
+        if (f.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+        }
+    }
+
     private static List<Row> query(File dbFile) {
+        try {
+            // 先按只读打开：不会往副本里写东西，也不会留下 journal
+            return query(dbFile, true);
+        } catch (Throwable t) {
+            // WAL 库在缺 -shm 时只读打不开，退一步用读写方式让 SQLite 重建 -shm。
+            // 打开的是我们自己的副本，改它没有副作用。
+            return query(dbFile, false);
+        }
+    }
+
+    private static List<Row> query(File dbFile, boolean readOnly) {
         List<Row> result = new ArrayList<>();
         SQLiteDatabase db = null;
         Cursor c = null;
         try {
             db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null,
-                    SQLiteDatabase.OPEN_READWRITE);
+                    readOnly ? SQLiteDatabase.OPEN_READONLY : SQLiteDatabase.OPEN_READWRITE);
             c = db.rawQuery(
                     "SELECT package_name, last_message_timestamp, total_message_count, total_message_bytes "
                             + "FROM apps", null);

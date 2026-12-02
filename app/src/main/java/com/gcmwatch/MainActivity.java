@@ -17,8 +17,13 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
 
@@ -32,10 +37,21 @@ public class MainActivity extends Activity {
     private LinearLayout llApps;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
+
+    /**
+     * 所有要 su 的活都排到这一个线程上。
+     * 以前「检测 root」和「读取应用列表」各自 new Thread，两边同时抢 su、
+     * 同时抓数据库快照，容易互相拖慢甚至互相把对方的快照搞脏。
+     */
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
+
     private SharedPreferences sp;
     private long lastRootCheck;
     private volatile boolean checkingRoot;
     private int rootRetry;
+
+    /** 上次读到的列表，回到界面时先拿它渲染，不必重新 su 一遍 */
+    private static List<GcmDb.Row> cachedRows;
 
     private final Runnable tick = new Runnable() {
         @Override
@@ -84,60 +100,36 @@ public class MainActivity extends Activity {
         btnCheck = findViewById(R.id.btnCheck);
         llApps = findViewById(R.id.llApps);
 
-        btnPerm.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 42);
-                }
+        btnPerm.setOnClickListener(v -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 42);
             }
         });
 
-        btnToggle.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (sp.getBoolean("running", false)) {
-                    WatchJob.cancel(MainActivity.this);
-                    stopService(new Intent(MainActivity.this, WatchService.class));
-                } else {
-                    startForegroundService(new Intent(MainActivity.this, WatchService.class));
-                    WatchJob.schedule(MainActivity.this);
-                }
+        btnToggle.setOnClickListener(v -> {
+            if (sp.getBoolean("running", false)) {
+                WatchJob.cancel(this);
+                stopService(new Intent(this, WatchService.class));
+            } else {
+                startForegroundService(new Intent(this, WatchService.class));
+                WatchJob.schedule(this);
             }
         });
 
-        btnScan.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                scan();
-            }
-        });
+        btnScan.setOnClickListener(v -> scan());
 
-        btnTest.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                WatchService.testNotification(MainActivity.this);
-            }
-        });
+        btnTest.setOnClickListener(v -> WatchService.testNotification(this));
 
-        btnCheck.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                Intent i = new Intent(MainActivity.this, WatchService.class);
-                i.setAction(WatchService.ACT_POLL);
-                startForegroundService(i);
-                Toast.makeText(MainActivity.this, "已请求立即检查", Toast.LENGTH_SHORT).show();
-            }
+        btnCheck.setOnClickListener(v -> {
+            Intent i = new Intent(this, WatchService.class);
+            i.setAction(WatchService.ACT_POLL);
+            startForegroundService(i);
+            Toast.makeText(this, "已请求立即检查", Toast.LENGTH_SHORT).show();
         });
 
         // 点顶部那一行可以重新检测 root：
         // 第一次弹 su 授权框时如果点慢了，会按超时判成未授权
-        tvRoot.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                checkRoot(true);
-            }
-        });
+        tvRoot.setOnClickListener(v -> checkRoot(true));
 
         // 之前开过监听、但进程被清了：一打开界面就自动把服务拉回来
         if (sp.getBoolean("running", false)) {
@@ -145,23 +137,22 @@ public class MainActivity extends Activity {
             WatchJob.schedule(this);
         }
 
-        checkRoot(false);
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED) {
-            btnPerm.setVisibility(View.VISIBLE);
-        } else {
-            btnPerm.setVisibility(View.GONE);
+        if (cachedRows != null) {
+            fillApps(cachedRows);
         }
+
+        checkRoot(false);
+        refreshPermButton();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        ui.removeCallbacks(tick);
         ui.post(tick);
         // 用户可能刚去 root 管理器里点了授权，回来时给重试次数重新计数
         rootRetry = 0;
+        refreshPermButton();
         checkRoot(false);
     }
 
@@ -172,11 +163,32 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onDestroy() {
+        ui.removeCallbacks(tick);
+        io.shutdown();
+        super.onDestroy();
+    }
+
+    @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == 42 && grantResults.length > 0
-                && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-            btnPerm.setVisibility(View.GONE);
+        if (requestCode == 42) {
+            refreshPermButton();
+        }
+    }
+
+    private void refreshPermButton() {
+        boolean need = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED;
+        btnPerm.setVisibility(need ? View.VISIBLE : View.GONE);
+    }
+
+    /** 界面销毁后再投任务会抛 RejectedExecutionException，这里吞掉即可 */
+    private void runIo(Runnable r) {
+        try {
+            io.execute(r);
+        } catch (Throwable ignored) {
         }
     }
 
@@ -191,34 +203,28 @@ public class MainActivity extends Activity {
         lastRootCheck = System.currentTimeMillis();
         tvRoot.setText("root：检测中…（第一次会弹 su，请点允许）");
 
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                final String text = GcmDb.diagnose();
-                ui.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        checkingRoot = false;
-                        tvRoot.setText(text);
-                        if (text.startsWith("root：已授权")) {
-                            rootRetry = 0;
-                            // 只在真的找到库时才触发一次立即检查；
-                            // 没找到时文本里也有 "gcmstatus" 字样，别再拿它当判据
-                            if (text.contains(" · 数据库 ") && sp.getBoolean("running", false)) {
-                                // root 刚接通：让服务马上按新路径重建一次基线
-                                Intent i = new Intent(MainActivity.this, WatchService.class);
-                                i.setAction(WatchService.ACT_POLL);
-                                startForegroundService(i);
-                            }
-                        } else {
-                            // 重装后 UID 变了，root 管理器要重新记一次授权。
-                            // 用户点完「允许」时本页不会收到任何事件，所以这里自己重测几次。
-                            scheduleRootRetry();
-                        }
+        runIo(() -> {
+            final String text = GcmDb.diagnose();
+            ui.post(() -> {
+                checkingRoot = false;
+                tvRoot.setText(text);
+                if (text.startsWith("root：已授权")) {
+                    rootRetry = 0;
+                    // 只在真的找到库时才触发一次立即检查；
+                    // 没找到时文本里也有 "gcmstatus" 字样，别再拿它当判据
+                    if (text.contains(" · 数据库 ") && sp.getBoolean("running", false)) {
+                        // root 刚接通：让服务马上按新路径重建一次基线
+                        Intent i = new Intent(MainActivity.this, WatchService.class);
+                        i.setAction(WatchService.ACT_POLL);
+                        startForegroundService(i);
                     }
-                });
-            }
-        }).start();
+                } else {
+                    // 重装后 UID 变了，root 管理器要重新记一次授权。
+                    // 用户点完「允许」时本页不会收到任何事件，所以这里自己重测几次。
+                    scheduleRootRetry();
+                }
+            });
+        });
     }
 
     private void scheduleRootRetry() {
@@ -226,12 +232,9 @@ public class MainActivity extends Activity {
             return;
         }
         rootRetry++;
-        ui.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                if (!isFinishing() && !isDestroyed()) {
-                    checkRoot(true);
-                }
+        ui.postDelayed(() -> {
+            if (!isFinishing() && !isDestroyed()) {
+                checkRoot(true);
             }
         }, 3000);
     }
@@ -241,32 +244,26 @@ public class MainActivity extends Activity {
         llApps.removeAllViews();
         Toast.makeText(this, "读取中…（会弹 su）", Toast.LENGTH_SHORT).show();
 
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                String error = null;
-                List<GcmDb.Row> rows = null;
-                try {
-                    rows = GcmDb.read(MainActivity.this);
-                } catch (Exception e) {
-                    error = e.getMessage();
-                }
-                final List<GcmDb.Row> fRows = rows;
-                final String fError = error;
-                ui.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        btnScan.setEnabled(true);
-                        if (fError != null) {
-                            Toast.makeText(MainActivity.this, "失败：" + fError,
-                                    Toast.LENGTH_LONG).show();
-                            return;
-                        }
-                        fillApps(fRows);
-                    }
-                });
+        runIo(() -> {
+            List<GcmDb.Row> rows = null;
+            String error = null;
+            try {
+                rows = GcmDb.read(MainActivity.this);
+            } catch (Exception e) {
+                error = e.getMessage();
             }
-        }).start();
+            final List<GcmDb.Row> fRows = rows;
+            final String fError = error;
+            ui.post(() -> {
+                btnScan.setEnabled(true);
+                if (fError != null) {
+                    Toast.makeText(MainActivity.this, "失败：" + fError, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                cachedRows = fRows;
+                fillApps(fRows);
+            });
+        });
     }
 
     private void fillApps(List<GcmDb.Row> rows) {
@@ -279,12 +276,15 @@ public class MainActivity extends Activity {
         }
 
         final Set<String> watching = WatchService.getWatching(this);
+        final SimpleDateFormat fmt = new SimpleDateFormat("MM-dd HH:mm", Locale.US);
 
-        for (final GcmDb.Row row : rows) {
+        for (int i = 0; i < rows.size(); i++) {
+            final GcmDb.Row row = rows.get(i);
             CheckBox cb = new CheckBox(this);
             String label = WatchService.appLabel(this, row.pkg);
+            String when = row.timestamp > 0 ? fmt.format(new Date(row.timestamp)) : "从未";
             cb.setText(label + "  (" + row.pkg + ")\n已收 " + row.count + " 条 / "
-                    + row.bytes + " 字节");
+                    + fmtBytes(row.bytes) + " · 最近 " + when);
             cb.setTextSize(14f);
             cb.setChecked(watching.contains(row.pkg));
             cb.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
@@ -301,5 +301,15 @@ public class MainActivity extends Activity {
             });
             llApps.addView(cb);
         }
+    }
+
+    private static String fmtBytes(long b) {
+        if (b < 1024) {
+            return b + " B";
+        }
+        if (b < 1024 * 1024) {
+            return (b / 1024) + " KB";
+        }
+        return String.format(Locale.US, "%.1f MB", b / 1048576.0);
     }
 }
