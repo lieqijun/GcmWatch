@@ -5,10 +5,13 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
+import android.provider.Settings;
 import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -30,6 +33,7 @@ public class MainActivity extends Activity {
     private TextView tvRoot;
     private TextView tvStatus;
     private Button btnPerm;
+    private Button btnBattery;
     private Button btnToggle;
     private Button btnScan;
     private Button btnTest;
@@ -94,6 +98,7 @@ public class MainActivity extends Activity {
         tvRoot = findViewById(R.id.tvRoot);
         tvStatus = findViewById(R.id.tvStatus);
         btnPerm = findViewById(R.id.btnPerm);
+        btnBattery = findViewById(R.id.btnBattery);
         btnToggle = findViewById(R.id.btnToggle);
         btnScan = findViewById(R.id.btnScan);
         btnTest = findViewById(R.id.btnTest);
@@ -105,6 +110,8 @@ public class MainActivity extends Activity {
                 requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 42);
             }
         });
+
+        btnBattery.setOnClickListener(v -> requestIgnoreBattery());
 
         btnToggle.setOnClickListener(v -> {
             if (sp.getBoolean("running", false)) {
@@ -143,6 +150,7 @@ public class MainActivity extends Activity {
 
         checkRoot(false);
         refreshPermButton();
+        refreshBatteryButton();
     }
 
     @Override
@@ -153,6 +161,8 @@ public class MainActivity extends Activity {
         // 用户可能刚去 root 管理器里点了授权，回来时给重试次数重新计数
         rootRetry = 0;
         refreshPermButton();
+        // 用户可能刚从电池优化页面返回，状态要跟着变
+        refreshBatteryButton();
         checkRoot(false);
     }
 
@@ -182,6 +192,48 @@ public class MainActivity extends Activity {
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED;
         btnPerm.setVisibility(need ? View.VISIBLE : View.GONE);
+    }
+
+    /**
+     * 电池优化白名单。MIUI 上这一项和「省电策略 → 无限制」是两套开关，
+     * 两个都要开，否则监听服务还是会被清掉。
+     */
+    private void refreshBatteryButton() {
+        if (ignoringBattery()) {
+            btnBattery.setText("已在电池优化白名单");
+            btnBattery.setEnabled(false);
+        } else {
+            btnBattery.setText("请求忽略电池优化");
+            btnBattery.setEnabled(true);
+        }
+    }
+
+    private boolean ignoringBattery() {
+        PowerManager pm = getSystemService(PowerManager.class);
+        return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+    }
+
+    private void requestIgnoreBattery() {
+        if (ignoringBattery()) {
+            refreshBatteryButton();
+            Toast.makeText(this, "已经忽略电池优化了", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        // 优先用系统的「直接申请」弹窗；ROM 把这个 action 拦掉时退回电池优化列表
+        try {
+            Intent direct = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            direct.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(direct);
+        } catch (Throwable t) {
+            try {
+                startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                Toast.makeText(this, "在列表里找到「GCM 消息监听」，设为不限制",
+                        Toast.LENGTH_LONG).show();
+            } catch (Throwable t2) {
+                Toast.makeText(this, "系统没有电池优化设置页，去手机管家里手动加白名单",
+                        Toast.LENGTH_LONG).show();
+            }
+        }
     }
 
     /** 界面销毁后再投任务会抛 RejectedExecutionException，这里吞掉即可 */
