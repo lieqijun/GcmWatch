@@ -13,10 +13,13 @@ public class BootReceiver extends BroadcastReceiver {
         if (!sp.getBoolean("running", false)) {
             return;
         }
-        try {
-            context.startForegroundService(new Intent(context, WatchService.class));
-            WatchJob.schedule(context);
-        } catch (Throwable ignored) {
+        String action = intent == null ? null : intent.getAction();
+        // 「开机自动启动」只拦真正的开机广播；
+        // 应用自己被覆盖安装（MY_PACKAGE_REPLACED）时无论如何都要把服务接回来
+        if (Intent.ACTION_BOOT_COMPLETED.equals(action) && !sp.getBoolean("boot_start", true)) {
+            return;
         }
+        WatchService.start(context);
+        WatchJob.schedule(context);
     }
 }

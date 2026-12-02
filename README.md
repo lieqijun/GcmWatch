@@ -25,11 +25,6 @@ database.noteAppMessage(msg.category, DataMessageStanza.ADAPTER.encodedSize(msg)
 - 不启动微信，微信可以一直冻着
 - 拿不到消息内容（`app_data` 是密文），只能提示「有新消息」
 
-## v1.9 变化
-
-只有一处交互：电池优化按钮从「通过后置灰」改成「通过后整行消失」，和「申请通知权限」一致。
-其余同 v1.8。
-
 ## v1.8 变化（正式签名 + 性能清理）
 
 功能不变，把每 8 秒一次的 root 开销压下去。
@@ -48,6 +43,9 @@ database.noteAppMessage(msg.category, DataMessageStanza.ADAPTER.encodedSize(msg)
 - 补 `QUERY_ALL_PACKAGES`：否则拿不到未声明应用的名称和启动 Intent，通知点不开
 - Android 14 从 `BOOT_COMPLETED` 拉起 `dataSync` 前台服务会被拒，加了 `specialUse` 兜底
 - `WakeReceiver` 不再导出
+- **界面加两个开关**：开机自动启动、显示后台监听通知（关掉后不常驻通知栏，
+  但服务失去前台优先级、更容易被清掉）。都默认开、立即生效
+- **「请求忽略电池优化」按钮**：进白名单后按钮直接消失，和「申请通知权限」一致
 - **去掉 LSPosed 相关的一切**：`XposedEntry`、`META-INF/xposed/` 元数据、libxposed 依赖和 ProGuard 规则。
   现在就是一个普通应用，不再出现在 LSPosed 模块列表里，也不需要装 LSPosed 才能用
 

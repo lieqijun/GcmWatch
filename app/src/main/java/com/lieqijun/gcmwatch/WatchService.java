@@ -81,6 +81,12 @@ public class WatchService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
+        // 用户把「显示后台监听通知」关掉了：先按系统要求进入前台（否则 startForegroundService
+        // 会在 5 秒后抛异常），再立刻退出前台身份、把通知收掉。服务本身照常跑，
+        // 代价是失去前台优先级，被系统清掉的概率变高。
+        if (!fgNotify()) {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        }
 
         if (!running) {
             running = true;
@@ -90,6 +96,23 @@ public class WatchService extends Service {
             sched.submit(task);
         }
         return START_STICKY;
+    }
+
+    /** 是否显示常驻的后台监听通知（默认显示） */
+    private boolean fgNotify() {
+        return sp.getBoolean("fg_notify", true);
+    }
+
+    /** 服务没在跑时，各处统一用这个方法把它拉起来 */
+    static void start(Context ctx) {
+        try {
+            ctx.startForegroundService(new Intent(ctx, WatchService.class));
+        } catch (Throwable t) {
+            try {
+                ctx.startService(new Intent(ctx, WatchService.class));
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     @Override
@@ -241,6 +264,10 @@ public class WatchService extends Service {
      */
     private void setStatus(String text) {
         sp.edit().putString("status", text).apply();
+        // 用户关掉了常驻通知：状态只进 prefs 给界面看，不再往通知栏推
+        if (!fgNotify()) {
+            return;
+        }
         if (text.equals(lastFgText)) {
             return;
         }

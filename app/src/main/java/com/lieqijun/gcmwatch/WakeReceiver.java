@@ -23,14 +23,6 @@ public class WakeReceiver extends BroadcastReceiver {
         if (!sp.getBoolean("running", false)) {
             return;
         }
-        try {
-            context.startForegroundService(new Intent(context, WatchService.class));
-        } catch (Throwable t) {
-            // 后台启动被拦时，用普通 startService 兜一次
-            try {
-                context.startService(new Intent(context, WatchService.class));
-            } catch (Throwable ignored) {
-            }
-        }
+        WatchService.start(context);
     }
 }

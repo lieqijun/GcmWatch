@@ -92,6 +92,29 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
+            android:text="设置："
+            android:textSize="13sp" />
+
+        <CheckBox
+            android:id="@+id/cbBoot"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:checked="true"
+            android:text="开机自动启动"
+            android:textSize="14sp" />
+
+        <CheckBox
+            android:id="@+id/cbFgNotify"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:checked="true"
+            android:text="显示后台监听通知\n关掉后通知栏干净，但服务失去前台优先级，更容易被系统清掉"
+            android:textSize="14sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
             android:text="勾选要监听的应用："
             android:textSize="13sp" />
 

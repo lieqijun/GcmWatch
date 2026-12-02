@@ -24,10 +24,7 @@ public class WatchJob extends JobService {
     public boolean onStartJob(JobParameters params) {
         SharedPreferences sp = getSharedPreferences(WatchService.PREF, MODE_PRIVATE);
         if (sp.getBoolean("running", false)) {
-            try {
-                startForegroundService(new Intent(this, WatchService.class));
-            } catch (Throwable ignored) {
-            }
+            WatchService.start(this);
         }
         return false;
     }

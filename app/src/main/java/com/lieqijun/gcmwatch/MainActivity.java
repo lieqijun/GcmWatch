@@ -38,6 +38,8 @@ public class MainActivity extends Activity {
     private Button btnScan;
     private Button btnTest;
     private Button btnCheck;
+    private CheckBox cbBoot;
+    private CheckBox cbFgNotify;
     private LinearLayout llApps;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -103,6 +105,8 @@ public class MainActivity extends Activity {
         btnScan = findViewById(R.id.btnScan);
         btnTest = findViewById(R.id.btnTest);
         btnCheck = findViewById(R.id.btnCheck);
+        cbBoot = findViewById(R.id.cbBoot);
+        cbFgNotify = findViewById(R.id.cbFgNotify);
         llApps = findViewById(R.id.llApps);
 
         btnPerm.setOnClickListener(v -> {
@@ -113,12 +117,31 @@ public class MainActivity extends Activity {
 
         btnBattery.setOnClickListener(v -> requestIgnoreBattery());
 
+        // 两个开关都是「立即生效」，不用重启应用
+        cbBoot.setChecked(sp.getBoolean("boot_start", true));
+        cbBoot.setOnCheckedChangeListener((b, checked) ->
+                sp.edit().putBoolean("boot_start", checked).apply());
+
+        cbFgNotify.setChecked(sp.getBoolean("fg_notify", true));
+        cbFgNotify.setOnCheckedChangeListener((b, checked) -> {
+            sp.edit().putBoolean("fg_notify", checked).apply();
+            // 服务在跑就发一次 ACT_POLL：onStartCommand 会按新设置重新决定要不要进前台
+            if (sp.getBoolean("running", false)) {
+                Intent i = new Intent(MainActivity.this, WatchService.class);
+                i.setAction(WatchService.ACT_POLL);
+                try {
+                    startForegroundService(i);
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+
         btnToggle.setOnClickListener(v -> {
             if (sp.getBoolean("running", false)) {
                 WatchJob.cancel(this);
                 stopService(new Intent(this, WatchService.class));
             } else {
-                startForegroundService(new Intent(this, WatchService.class));
+                WatchService.start(this);
                 WatchJob.schedule(this);
             }
         });
@@ -140,7 +163,7 @@ public class MainActivity extends Activity {
 
         // 之前开过监听、但进程被清了：一打开界面就自动把服务拉回来
         if (sp.getBoolean("running", false)) {
-            startForegroundService(new Intent(this, WatchService.class));
+            WatchService.start(this);
             WatchJob.schedule(this);
         }
 
