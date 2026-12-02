@@ -75,6 +75,5 @@ android {
 }
 
 dependencies {
-    // libxposed API 102：仅编译期依赖，运行时由 LSPosed 框架提供
-    compileOnly 'io.github.libxposed:api:102.0.0'
+    // 无第三方依赖：纯 framework API + root 命令
 }

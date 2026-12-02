@@ -40,6 +40,8 @@ database.noteAppMessage(msg.category, DataMessageStanza.ADAPTER.encodedSize(msg)
 - 补 `QUERY_ALL_PACKAGES`：否则拿不到未声明应用的名称和启动 Intent，通知点不开
 - Android 14 从 `BOOT_COMPLETED` 拉起 `dataSync` 前台服务会被拒，加了 `specialUse` 兜底
 - `WakeReceiver` 不再导出
+- **去掉 LSPosed 相关的一切**：`XposedEntry`、`META-INF/xposed/` 元数据、libxposed 依赖和 ProGuard 规则。
+  现在就是一个普通应用，不再出现在 LSPosed 模块列表里，也不需要装 LSPosed 才能用
 
 **签名换成 `app.p12`，和 v1.7 的 debug 签名不兼容，升级要先卸载旧版。**
 
@@ -64,31 +66,16 @@ database.noteAppMessage(msg.category, DataMessageStanza.ADAPTER.encodedSize(msg)
 
 ## v1.4 变化
 
-- 界面去掉「LSPosed 保活」「电池白名单」两个按钮，只留开始监听 / 立即检查 / 读取应用列表 / 测试通知
+- 界面去掉「电池白名单」按钮，只留开始监听 / 立即检查 / 读取应用列表 / 测试通知
 - root 检测重做：su 超时 20s → 40s；顶部一行显示 su 真实结果；找不到库时列出各包 `databases` 目录内容
 - su 查找增加 `/system/xbin/su`、`/sbin/su`、`/debug_ramdisk/su`
 - 去掉 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 权限
-
-## v1.3 变化（保活，已不在界面上露出）
-
-- 保活用 LSPosed（libxposed API 102，作用于 system_server）：
-  - 拦下 `forceStopPackage` / `killBackgroundProcesses` / `killApplication` / `killApplicationProcess` / `killPackageProcesses(Locked)` 对本应用的调用
-  - hook `ProcessList.startProcessLocked`，把本应用的 `ProcessRecord` 标成 `persistent`
-- 代码还在，但不想要可以完全不管，不影响主流程
 
 ## 需要什么
 
 - root（Magisk / KernelSU），并授权给本 app
 - microG，且「Google 云端消息推送」里目标应用已经注册成功
-- 不需要 Thanox；LSPosed 可选
-
-## 可选：启用 LSPosed 保活模块
-
-1. LSPosed 管理器 → 模块 → 找到「GCM 消息监听」→ 启用
-2. 作用域 → 只勾 **系统框架** → 保存
-3. 重启手机
-
-启用后清理后台杀不掉本应用；被强杀会自动重启。不启用也能用，只是被系统清后台后要靠系统自己拉回来。
+- 不需要 Thanox，也不需要 LSPosed
 
 ## 编译与发布（GitHub Actions）
 
@@ -150,21 +137,10 @@ SHA-256   e1:6f:94:32:a2:4a:96:06:ee:8a:54:48:79:72:53:5d:c3:f0:8b:cc:6b:1f:aa:4
 - microG 数据目录既不是 `com.google.android.gms` 也不是 `com.microg.gms` 等候选包名时读不到（界面会列出实际内容）
 - 只在 MIUI 14 / Android 13 上设计
 
-## 出事怎么救
-
-如果改完开机异常，用 adb 停掉 LSPosed 再重启：
-
-```
-adb shell su -c "touch /data/adb/modules/zygisk_lsposed/disable"
-adb reboot
-```
-
 ## 目录
 
 ```
-app/src/main/resources/META-INF/xposed/   LSPosed 模块元数据（module.prop / scope.list / java_init.list）
 app/src/main/java/com/gcmwatch/
-    xposed/XposedEntry.java      LSPosed 入口：system_server 保活 hook
     MainActivity.java            界面：root 检查、启停、勾选应用
     WatchService.java            前台服务：轮询 + 弹通知
     GcmDb.java                   读 microG 的 gcmstatus 库

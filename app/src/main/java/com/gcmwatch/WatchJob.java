@@ -12,10 +12,9 @@ import android.content.SharedPreferences;
 /**
  * 保活兜底（不依赖 root）：每 15 分钟被系统唤醒一次，发现服务没在跑就重新拉起。
  *
- * 为什么不用 Xposed hook：hook 只能改运行期行为，进程被 MIUI 杀掉之后 hook 也随之消失，
- * 没法自救；而要 hook 系统进程还得装 LSPosed 并重启，风险远大于收益。
- * 真正能「进程死了还能拉起来」的只有进程之外的东西：JobScheduler、AlarmManager，
- * 或者 root 侧的看门狗脚本（见 MainActivity 里的「安装 root 保活」）。
+ * 能「进程死了还能拉起来」的只有进程之外的东西：JobScheduler、AlarmManager，
+ * 或者 root 侧的看门狗脚本。应用内的任何手段（包括 hook 系统进程）都做不到，
+ * 因为进程被 MIUI 杀掉之后它们也一起消失了。
  */
 public class WatchJob extends JobService {
 

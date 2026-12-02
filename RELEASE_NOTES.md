@@ -42,6 +42,18 @@ shell 意外退出、命令超时）立刻作废，本进程后续全部退回 v
 - 界面：root 检测和读取列表共用一条工作线程；列表显示最近收报时间、
   字节数换成 KB/MB；回到界面时先用上次的列表渲染，不必重新 su
 
+### 去掉 LSPosed
+
+整块移除，不再是个 Xposed 模块：
+
+- 删 `xposed/XposedEntry.java`（system_server 保活 hook）
+- 删 `META-INF/xposed/`（`module.prop` / `scope.list` / `java_init.list`）
+- 删 `compileOnly io.github.libxposed:api` 依赖和对应的 ProGuard 规则
+
+所以装完不会出现在 LSPosed 的模块列表里，**也不需要装 LSPosed**。保活只剩两条路：
+前台服务 + `JobScheduler` 每 15 分钟兜底，以及 MIUI 的「省电策略 → 无限制 / 自启动」。
+代价是被系统强杀后要等下一次 Job 才会被拉回来，不像 hook 那样立刻重启。
+
 ### 签名与发布
 
 - `app/build.gradle` 从环境变量读签名参数，仓库里没有任何密钥
