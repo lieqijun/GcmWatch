@@ -76,7 +76,9 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             NAME="${GITHUB_REF_NAME#v}"
           else
-            NAME=$(grep -oP "APP_VERSION_NAME \?: \"\K[0-9.]+" app/build.gradle || echo "0.0")
+            # 非 tag 构建：从 build.gradle 里读默认版本号，保证 APK 的 versionName 不是空的
+            NAME=$(sed -n 's/.*APP_VERSION_NAME") *?: *"\([0-9][0-9.]*\)".*/\1/p' app/build.gradle | head -1)
+            [ -n "$NAME" ] || NAME="0.0"
           fi
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           echo "code=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
