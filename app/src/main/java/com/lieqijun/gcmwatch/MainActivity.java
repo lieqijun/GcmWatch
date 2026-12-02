@@ -174,6 +174,9 @@ public class MainActivity extends Activity {
         checkRoot(false);
         refreshPermButton();
         refreshBatteryButton();
+        // 首次进来就把缺的权限自动要一遍，不用用户手动点按钮。
+        // 延迟一点，等界面画完再弹，避免对话框压在还没布局好的界面上
+        ui.postDelayed(this::autoRequestMissing, 300);
     }
 
     @Override
@@ -207,7 +210,37 @@ public class MainActivity extends Activity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == 42) {
             refreshPermButton();
+            // 通知权限弹窗关掉后再要电池优化，两个系统弹窗不能同时弹
+            autoRequestBattery();
         }
+    }
+
+    /**
+     * 自动补齐缺失的权限：先通知权限（系统弹窗），回调里再弹电池优化（跳另一个界面）。
+     * Android 13 以下没有通知权限这一项，直接进电池优化。
+     */
+    private void autoRequestMissing() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 42);
+            return;
+        }
+        autoRequestBattery();
+    }
+
+    /**
+     * 电池优化白名单也自动请求，只在第一次自动弹。
+     * 用户点了拒绝就不再纠缠（否则每次打开都弹一次太烦），界面上的按钮留着可以手动补。
+     */
+    private void autoRequestBattery() {
+        if (ignoringBattery()) {
+            refreshBatteryButton();
+            return;
+        }
+        if (sp.getBoolean("asked_battery", false)) return;
+        sp.edit().putBoolean("asked_battery", true).apply();
+        requestIgnoreBattery();
     }
 
     private void refreshPermButton() {
