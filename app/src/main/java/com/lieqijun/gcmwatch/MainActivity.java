@@ -195,17 +195,14 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 电池优化白名单。MIUI 上这一项和「省电策略 → 无限制」是两套开关，
-     * 两个都要开，否则监听服务还是会被清掉。
+     * 电池优化白名单。和「申请通知权限」一样：已经给了就整行消失，
+     * 界面只在还缺这一步的时候出现按钮。
+     *
+     * MIUI 上这一项和「省电策略 → 无限制」是两套开关，两个都要开。
      */
     private void refreshBatteryButton() {
-        if (ignoringBattery()) {
-            btnBattery.setText("已在电池优化白名单");
-            btnBattery.setEnabled(false);
-        } else {
-            btnBattery.setText("请求忽略电池优化");
-            btnBattery.setEnabled(true);
-        }
+        boolean need = !ignoringBattery();
+        btnBattery.setVisibility(need ? View.VISIBLE : View.GONE);
     }
 
     private boolean ignoringBattery() {
