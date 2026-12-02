@@ -127,10 +127,10 @@ public class MainActivity extends Activity {
         cbBoot.setOnCheckedChangeListener((b, checked) ->
                 sp.edit().putBoolean("boot_start", checked).apply());
 
-        // 常驻通知开关：默认关闭，通知栏干净
-        cbFgNotify.setChecked(sp.getBoolean("fg_notify", false));
+        // 常驻通知开关：默认开启。关掉后服务失去前台优先级，实测收不到消息
+        cbFgNotify.setChecked(WatchService.fgNotifyEnabled(sp));
         cbFgNotify.setOnCheckedChangeListener((b, checked) -> {
-            sp.edit().putBoolean("fg_notify", checked).apply();
+            sp.edit().putBoolean(WatchService.KEY_FG, checked).apply();
             if (WatchService.wantWatch(sp)) {
                 Intent i = new Intent(MainActivity.this, WatchService.class);
                 i.setAction(WatchService.ACT_POLL);

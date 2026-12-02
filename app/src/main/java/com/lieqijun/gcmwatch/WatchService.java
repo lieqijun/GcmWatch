@@ -26,10 +26,9 @@ import java.util.concurrent.TimeUnit;
 /**
  * 轮询 microG 的 gcmstatus 库，计数变大就弹「新消息」通知。
  *
- * 服务始终以前台服务方式启动（startForegroundService），但常驻通知默认关闭：
- * 进前台后立刻 stopForeground 把通知收掉，服务继续跑，通知栏保持干净。
- * 代价是失去前台优先级，靠 START_STICKY + WatchJob 每 15 分钟兜底续命。
- * 想要更稳就把「显示后台监听通知」打开，服务获得前台优先级。
+ * 服务以前台服务方式运行，常驻通知默认开启：关掉之后服务失去前台优先级，
+ * 实测会被系统停掉、收不到消息。通知渠道压到 IMPORTANCE_MIN（不响、不亮、无角标），
+ * 30 秒才刷新一次，通知栏只占一行。
  *
  * 「用户想不想监听」记在 want 上，「服务此刻在不在跑」记在 running 上，两者不能混：
  * 服务被停掉时 running 变 false，拿它当兜底判据会导致永远不再拉起。
@@ -105,9 +104,9 @@ public class WatchService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        // 常驻通知默认关闭：先按系统要求进前台（否则 startForegroundService
-        // 会在 5 秒后抛异常），再立刻退出前台身份、把通知收掉。服务照常跑，
-        // 代价是失去前台优先级，靠 START_STICKY + WatchJob 兜底续命。
+        // 用户手动关掉了常驻通知：先按系统要求进前台（否则 startForegroundService
+        // 会在 5 秒后抛异常），再立刻退出前台身份、把通知收掉。
+        // 代价是失去前台优先级 —— 实测会被系统停掉、收不到消息，界面里已标明请勿关闭。
         if (!fgNotify()) {
             stopForeground(STOP_FOREGROUND_REMOVE);
         }
@@ -122,9 +121,25 @@ public class WatchService extends Service {
         return START_STICKY;
     }
 
-    /** 是否显示常驻的后台监听通知（默认关闭，通知栏保持干净） */
+    /** 是否显示常驻的后台监听通知（默认开启：关掉后服务失去前台优先级，收不到消息） */
     private boolean fgNotify() {
-        return sp.getBoolean("fg_notify", false);
+        return fgNotifyEnabled(sp);
+    }
+
+    /**
+     * 常驻通知开关。
+     *
+     * 用 fg_notify_v2 而不是 fg_notify：老版本里手动关过这个开关的用户，
+     * prefs 里存的是 false，改默认值对他们不生效，升级后仍然收不到消息。
+     * 换新键重新判定一次，统一回到「开启」。
+     */
+    static final String KEY_FG = "fg_notify_v2";
+
+    static boolean fgNotifyEnabled(SharedPreferences sp) {
+        if (!sp.contains(KEY_FG)) {
+            sp.edit().putBoolean(KEY_FG, true).apply();
+        }
+        return sp.getBoolean(KEY_FG, true);
     }
 
     /** 服务没在跑时，各处统一用这个方法把它拉起来 */
