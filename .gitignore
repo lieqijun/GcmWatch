@@ -8,3 +8,11 @@ captures/
 .externalNativeBuild/
 .cxx/
 *.apk
+
+# 密钥绝对不能进仓库：签名库只放在私有 keystore 仓库里，由 CI 拉取
+*.p12
+*.jks
+*.keystore
+*.bks
+keystore/
+signing/
