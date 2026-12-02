@@ -4,7 +4,7 @@
 
 ### ⚠️ 装之前先看
 
-v1.7 及之前都是 **debug 签名**，这一版开始用 `gcmwatch.p12` 正式签名。两者证书不同，
+v1.7 及之前都是 **debug 签名**，这一版开始用 `app.p12` 正式签名。两者证书不同，
 **不能覆盖安装**：
 
 ```bash
@@ -45,7 +45,7 @@ shell 意外退出、命令超时）立刻作废，本进程后续全部退回 v
 ### 签名与发布
 
 - `app/build.gradle` 从环境变量读签名参数，仓库里没有任何密钥
-- CI 用 `KEYSTORE_TOKEN` 拉私有仓库 `lieqijun/keystore` 里的 `gcmwatch.p12`，
+- CI 用 `KEYSTORE_TOKEN` 拉私有仓库 `lieqijun/keystore` 里的 `app.p12`，
   用 `keytool` 自动探测别名，`KEYSTORE_PASSWORD` 作为库密码（密钥密码默认同库密码）
 - 构建后 `apksigner verify` 校验，签名不对直接失败
 - push `main` 出 artifact；打 `v*` tag 自动建 Release 并附上 APK

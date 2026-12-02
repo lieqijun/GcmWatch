@@ -41,7 +41,7 @@ database.noteAppMessage(msg.category, DataMessageStanza.ADAPTER.encodedSize(msg)
 - Android 14 从 `BOOT_COMPLETED` 拉起 `dataSync` 前台服务会被拒，加了 `specialUse` 兜底
 - `WakeReceiver` 不再导出
 
-**签名换成 `gcmwatch.p12`，和 v1.7 的 debug 签名不兼容，升级要先卸载旧版。**
+**签名换成 `app.p12`，和 v1.7 的 debug 签名不兼容，升级要先卸载旧版。**
 
 ## v1.6 变化（su 被 DenyList / Zygisk 藏起来）
 
@@ -96,7 +96,7 @@ database.noteAppMessage(msg.category, DataMessageStanza.ADAPTER.encodedSize(msg)
 
 | 名字 | 在哪 | 用途 |
 |---|---|---|
-| `KEYSTORE_TOKEN` | Repository secret | 拉私有仓库 `lieqijun/keystore`（里面有 `gcmwatch.p12`） |
+| `KEYSTORE_TOKEN` | Repository secret | 拉私有仓库 `lieqijun/keystore`（里面有 `app.p12`） |
 | `KEYSTORE_PASSWORD` | Repository secret | p12 的库密码 |
 | `KEYSTORE_FILE` | workflow 里设 | p12 的绝对路径 |
 | `KEYSTORE_ALIAS` | 自动探测 | 由 `keytool` 从 p12 里读出后注入 Gradle |
@@ -113,7 +113,7 @@ git tag -a v1.8 -m "GcmWatch v1.8" && git push origin refs/tags/v1.8
 本地想签同一份包：
 
 ```bash
-export KEYSTORE_FILE=/path/to/gcmwatch.p12
+export KEYSTORE_FILE=/path/to/app.p12
 export KEYSTORE_PASSWORD='...'
 export KEYSTORE_ALIAS=$(keytool -list -v -keystore "$KEYSTORE_FILE" \
         -storepass "$KEYSTORE_PASSWORD" | sed -n 's/^Alias name: //p' | head -1)

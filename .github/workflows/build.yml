@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       # 签名库在私有仓库 lieqijun/keystore，用 KEYSTORE_TOKEN 拉下来放到 workspace 下
-      KEYSTORE_FILE: ${{ github.workspace }}/keystore/gcmwatch.p12
+      KEYSTORE_FILE: ${{ github.workspace }}/keystore/app.p12
       KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
     steps:
       - name: 取源码
@@ -45,20 +45,29 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: 探测签名别名
+      - name: 定位签名库并探测别名
         id: ks
         run: |
           set -euo pipefail
-          if [ ! -f "$KEYSTORE_FILE" ]; then
-            echo "::error::找不到 $KEYSTORE_FILE —— KEYSTORE_TOKEN 是否对 lieqijun/keystore 有读权限？"
-            ls -la keystore || true
-            exit 1
-          fi
           if [ -z "${KEYSTORE_PASSWORD:-}" ]; then
             echo "::error::KEYSTORE_PASSWORD 为空 —— 请在 Repository secrets 里配置"
             exit 1
           fi
-          # PKCS12 用库密码就能列出条目，取第一个别名
+          if [ ! -f "$KEYSTORE_FILE" ]; then
+            echo "::warning::没找到 $KEYSTORE_FILE，先看看仓库里到底有什么"
+            ls -la keystore || true
+            FOUND=$(find keystore -maxdepth 2 \( -name '*.p12' -o -name '*.jks' \) 2>/dev/null | head -5)
+            if [ "$(printf '%s' "$FOUND" | grep -c .)" = "1" ]; then
+              # 只有一个签名库：用它，但把文件名打出来，方便回头把 workflow 里的名字改对
+              KEYSTORE_FILE="$FOUND"
+              echo "::warning::改用仓库里唯一的签名库：$KEYSTORE_FILE"
+              echo "KEYSTORE_FILE=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            else
+              echo "::error::签名库不存在或不唯一。请把文件命名为 app.p12，或改 workflow 里的 KEYSTORE_FILE"
+              exit 1
+            fi
+          fi
+          # PKCS12 用库密码就能列出条目
           ALIAS=$(keytool -list -v -keystore "$KEYSTORE_FILE" -storepass "$KEYSTORE_PASSWORD" 2>/dev/null \
                   | sed -n 's/^Alias name: //p' | head -1)
           if [ -z "$ALIAS" ]; then
@@ -66,8 +75,9 @@ jobs:
             keytool -list -keystore "$KEYSTORE_FILE" -storepass "$KEYSTORE_PASSWORD" || true
             exit 1
           fi
-          echo "alias=$ALIAS" >> "$GITHUB_OUTPUT"
+          echo "签名库：$KEYSTORE_FILE"
           echo "签名别名：$ALIAS"
+          echo "alias=$ALIAS" >> "$GITHUB_OUTPUT"
 
       - name: 计算版本号
         id: ver
