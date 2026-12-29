@@ -80,8 +80,22 @@ final class GcmDb {
         // 而命中行已经打在 stdout 里了，不该因为退出码被丢掉。
         cmd.append("true");
         RootShell.Result r = RootShell.run(cmd.toString());
+        String best = firstPath(r.text());
+        // 兜底自愈：没探到库、而当前常驻会话只能看见自己（落在应用 namespace 里），
+        // 拆掉重建一次再探。否则这个会话会一直错下去，界面永远停在「没找到 gcmstatus」。
+        if (best == null && RootShell.sessionIsolated()) {
+            RootShell.dropSession();
+            best = firstPath(RootShell.run(cmd.toString()).text());
+        }
+        // 注意：没找到时不要缓存 null，下次调用会重新探测（microG 可能刚建库）
+        cachedPath = best;
+        return cachedPath;
+    }
+
+    /** 从探测命令的输出里挑出库路径，找不到返回 null */
+    private static String firstPath(String out) {
         String best = null;
-        String[] lines = r.text().split("\n");
+        String[] lines = out.split("\n");
         for (int i = 0; i < lines.length; i++) {
             String s = lines[i].trim();
             if (s.isEmpty()) {
@@ -96,9 +110,7 @@ final class GcmDb {
                 break;
             }
         }
-        // 注意：没找到时不要缓存 null，下次调用会重新探测（microG 可能刚建库）
-        cachedPath = best;
-        return cachedPath;
+        return best;
     }
 
     /** 库文件是否已经生成（microG 从没收到过推送时，这个文件可能还不存在） */

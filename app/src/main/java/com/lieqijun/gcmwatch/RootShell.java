@@ -309,8 +309,14 @@ final class RootShell {
 
     // ---------------- 常驻会话 ----------------
 
-    /** 会话建不起来过就不再重试，避免每轮轮询都白等一次授权超时 */
+    /**
+     * 会话建不起来后冷却一段时间再试，避免每轮轮询都白等一次授权超时，
+     * 又不至于因为一次瞬时失败就永远放弃常驻会话（每轮退回 fork su 很贵）。
+     */
+    private static final long SESSION_RETRY_MS = 60_000L;
+
     private static volatile boolean sessionBroken;
+    private static volatile long sessionBrokenAt;
 
     private static volatile Session session;
 
@@ -318,7 +324,10 @@ final class RootShell {
 
     private static Session session() {
         if (sessionBroken) {
-            return null;
+            if (System.currentTimeMillis() - sessionBrokenAt < SESSION_RETRY_MS) {
+                return null;
+            }
+            sessionBroken = false;   // 冷却结束，再给一次机会
         }
         Session s = session;
         if (s != null && !s.dead) {
@@ -334,6 +343,7 @@ final class RootShell {
             Session fresh = openSession();
             if (fresh == null) {
                 sessionBroken = true;
+                sessionBrokenAt = System.currentTimeMillis();
                 return null;
             }
             session = fresh;
@@ -341,13 +351,30 @@ final class RootShell {
         }
     }
 
-    private static void dropSession() {
+    static void dropSession() {
         synchronized (SESSION_LOCK) {
             if (session != null) {
                 session.kill();
                 session = null;
             }
         }
+    }
+
+    /**
+     * 当前常驻会话是不是「只能看见自己」的退化会话（落在应用自己的 namespace 里）。
+     * 建会话时已经拦了一道，这里留给兜底：万一还是混进来，调用方拆掉重建即可。
+     * 只在已经存在会话时才探测，不会为了这个问题额外 fork su。
+     */
+    static boolean sessionIsolated() {
+        Session s = session;
+        if (s == null || s.dead) {
+            return false;
+        }
+        Result r = s.exec("ls /data/data 2>/dev/null | wc -l");
+        if (r == null) {
+            return false;   // 会话死了，下次 run() 自己会重建
+        }
+        return parseInt(r.text()) <= 1;
     }
 
     /**
@@ -365,10 +392,22 @@ final class RootShell {
                 continue;
             }
             Result probe = s.exec("id");
-            if (probe != null && probe.ok() && probe.text().contains("uid=0")) {
-                return s;
+            if (probe == null || !probe.ok() || !probe.text().contains("uid=0")) {
+                s.kill();
+                continue;
             }
-            s.kill();
+            // 关键校验：会话必须在全局 mount namespace 里。
+            // 退化的 /system/bin/sh 会落在应用自己的 namespace 里 —— uid 照样是 0，
+            // 但 /data/data 被 tmpfs 盖住，只看得见自己的目录，于是
+            // 「[ -f /data/data/<gms>/databases/gcmstatus ]」永远为假，
+            // 界面就变成「root 已授权 · 没找到 gcmstatus」。
+            // 这种会话不会自己失效，一旦建成就一直错下去，所以建的时候就得拦掉。
+            Result vis = s.exec("ls /data/data 2>/dev/null | wc -l");
+            if (vis == null || parseInt(vis.text()) <= 1) {
+                s.kill();
+                continue;
+            }
+            return s;
         }
         return null;
     }

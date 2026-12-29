@@ -1,3 +1,50 @@
+## v1.10：修掉「后台跑久了变成 没找到 gcmstatus」
+
+### 现象
+
+常驻服务跑了几天之后，界面变成：
+
+```
+root：已授权 · 没找到 gcmstatus
+【服务可能已停】 没找到 gcmstatus … · 最后检查 2316 分钟前
+```
+
+`root 已授权` 和 `没找到 gcmstatus` 同时出现 —— 这两句是矛盾的，root 明明通着。
+
+### 根因
+
+常驻 root shell 落在了**应用自己的 mount namespace** 里：
+
+```
+/proc/1/ns/mnt     -> mnt:[4026532493]   init 的（全局视角）
+/proc/5895/ns/mnt  -> mnt:[4026535071]   应用进程
+/proc/23803/ns/mnt -> mnt:[4026535071]   常驻 root shell —— 跟应用同一个
+```
+
+Android 11 起 `/data/data` 被 tmpfs 盖住，只把本应用自己的目录挂回来。所以在这个
+namespace 里 `ls /data/data` 只有 1 项（自己的包），
+`[ -f /data/data/com.google.android.gms/databases/gcmstatus ]` 永远为假。
+`id` 照样返回 `uid=0`，于是界面就卡在「已授权 + 没找到」。
+
+`openSession()` 先试 `su -c "nsenter -t 1 -m -- /system/bin/sh"`，失败就退回
+`su -c "/system/bin/sh"` —— 后者正是应用 namespace。原来只校验了 `id` 是不是 uid=0，
+没校验命名空间；而且这种会话 `id` 一直成功、永远不会被判死，**一旦建成就一直错下去**。
+
+### 修复
+
+- `openSession()` 增加命名空间校验：会话必须能看见别的应用（`ls /data/data | wc -l > 1`），
+  看不见的直接作废、换下一个候选，不再接受退化会话
+- 兜底自愈：探测不到库时，若当前会话是退化会话就拆掉重建再探一次
+- `sessionBroken` 从「永久放弃」改成 60 秒冷却重试，避免一次瞬时失败就再也用不上常驻会话
+
+### 现场恢复
+
+不需要重装：把那个走错 namespace 的 shell 杀掉，服务下一轮会自己重建到正确的
+namespace（实测杀掉后 4 秒内恢复成「监听中 · 最后检查 4 秒前」）。
+
+---
+
+
 ## v1.9：权限自动请求 + 常驻通知默认开启 + 三个会让监听断掉的 bug 修复
 
 ### 常驻通知：默认开启，请勿关闭
